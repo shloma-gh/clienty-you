@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Clienty You</string>
+    <string name="tile_label">Clienty You</string>
+    <string name="notif_channel_tunnel">Состояние туннеля</string>
+    <string name="notif_channel_tunnel_desc">Постоянное уведомление фоновой работы VPN-туннеля Clienty You</string>
+</resources>
