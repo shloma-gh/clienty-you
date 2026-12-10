@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.VpnService
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.clienty.vpn.BuildConfig
 import app.clienty.vpn.data.model.AccentChoice
 import app.clienty.vpn.data.model.AppSplitMode
 import app.clienty.vpn.data.model.ClientySettings
@@ -26,6 +27,8 @@ import app.clienty.vpn.data.model.VpnSubscription
 import app.clienty.vpn.data.parser.SubscriptionFetcher
 import app.clienty.vpn.data.parser.UriConfigParser
 import app.clienty.vpn.data.repository.ClientyRepository
+import app.clienty.vpn.data.updater.AppUpdateState
+import app.clienty.vpn.data.updater.AppUpdater
 import app.clienty.vpn.service.ClientyVpnService
 import app.clienty.vpn.service.CoreConfigCompiler
 import app.clienty.vpn.service.InstalledAppInfo
@@ -33,12 +36,14 @@ import app.clienty.vpn.service.NetworkDiagnostics
 import app.clienty.vpn.service.VpnRuntimeStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class ClientyViewModel(application: Application) : AndroidViewModel(application) {
@@ -71,17 +76,92 @@ class ClientyViewModel(application: Application) : AndroidViewModel(application)
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
     init {
         viewModelScope.launch {
             val prefs = repository.getSettingsSnapshot()
-            if (prefs.autoUpdateSubscriptions) {
-                val now = System.currentTimeMillis()
-                val maxAgeMs = prefs.subscriptionIntervalHours * 3_600_000L
-                val subs = repository.subscriptionsFlow.first()
-                subs.filter { now - it.lastUpdatedEpochMs > maxAgeMs }.forEach { sub ->
-                    refreshSubscriptionInternal(sub, silent = true)
+            if (prefs.autoUpdateSubscriptions && prefs.subscriptionIntervalHours > 0) {
+                refreshDueSubscriptions(prefs.subscriptionIntervalHours)
+            }
+            if (prefs.autoCheckAppUpdates) {
+                checkForAppUpdate(silent = true)
+            }
+            while (isActive) {
+                delay(30 * 60_000L)
+                val latestPrefs = repository.getSettingsSnapshot()
+                if (latestPrefs.autoUpdateSubscriptions && latestPrefs.subscriptionIntervalHours > 0) {
+                    refreshDueSubscriptions(latestPrefs.subscriptionIntervalHours)
                 }
             }
+        }
+    }
+
+    private suspend fun refreshDueSubscriptions(intervalHours: Int) {
+        val now = System.currentTimeMillis()
+        val maxAgeMs = intervalHours.coerceAtLeast(1) * 3_600_000L
+        val subs = repository.subscriptionsFlow.first()
+        subs.filter { now - it.lastUpdatedEpochMs > maxAgeMs }.forEach { sub ->
+            refreshSubscriptionInternal(sub, silent = true)
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (_updateState.value is AppUpdateState.Checking || _updateState.value is AppUpdateState.Downloading) return
+        viewModelScope.launch {
+            if (!silent) _updateState.value = AppUpdateState.Checking
+            AppUpdater.checkLatestRelease(BuildConfig.VERSION_NAME).onSuccess { info ->
+                if (info != null) {
+                    _updateState.value = AppUpdateState.Available(info)
+                } else {
+                    _updateState.value = if (silent) AppUpdateState.Idle else AppUpdateState.UpToDate
+                    if (!silent) _bannerMessage.value = "Установлена новейшая версия (v${BuildConfig.VERSION_NAME})"
+                }
+            }.onFailure { err ->
+                if (silent) {
+                    _updateState.value = AppUpdateState.Idle
+                } else {
+                    val msg = err.localizedMessage ?: "Не удалось проверить обновления"
+                    _updateState.value = AppUpdateState.Error(msg)
+                    _bannerMessage.value = msg
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val cur = _updateState.value
+        val info = when (cur) {
+            is AppUpdateState.Available -> cur.info
+            is AppUpdateState.ReadyToInstall -> {
+                val opened = AppUpdater.launchInstaller(getApplication(), cur.apkFile)
+                if (!opened) _bannerMessage.value = "Разрешите установку обновлений и нажмите снова"
+                return
+            }
+            else -> return
+        }
+        viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(info, 0)
+            AppUpdater.downloadApk(getApplication(), info) { pct ->
+                _updateState.value = AppUpdateState.Downloading(info, pct)
+            }.onSuccess { file ->
+                _updateState.value = AppUpdateState.ReadyToInstall(info, file)
+                val opened = AppUpdater.launchInstaller(getApplication(), file)
+                if (!opened) {
+                    _bannerMessage.value = "Разрешите установку для Clienty You и нажмите «Установить»"
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Ошибка скачивания обновления"
+                _updateState.value = AppUpdateState.Error(msg)
+                _bannerMessage.value = msg
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateState.value !is AppUpdateState.Downloading) {
+            _updateState.value = AppUpdateState.Idle
         }
     }
 

@@ -44,13 +44,19 @@ object UriConfigParser {
         return runCatching {
             when {
                 raw.startsWith("vless://", ignoreCase = true) -> parseVlessOrTrojan(raw, ProtocolType.VLESS)
+                raw.startsWith("xhttp://", ignoreCase = true) -> parseXhttp(raw)
+                raw.startsWith("mkcp://", ignoreCase = true) -> parseMkcp(raw)
                 raw.startsWith("trojan://", ignoreCase = true) -> parseVlessOrTrojan(raw, ProtocolType.TROJAN)
                 raw.startsWith("vmess://", ignoreCase = true) -> parseVmess(raw)
-                raw.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(raw)
+                raw.startsWith("ss2022://", ignoreCase = true) -> parseShadowsocks(raw, force2022 = true)
+                raw.startsWith("ss://", ignoreCase = true) -> parseShadowsocks(raw, force2022 = false)
+                raw.startsWith("hy2s://", ignoreCase = true) -> parseHysteria2(raw, forceSalamander = true)
                 raw.startsWith("hy2://", ignoreCase = true) ||
-                    raw.startsWith("hysteria2://", ignoreCase = true) -> parseHysteria2(raw)
+                    raw.startsWith("hysteria2://", ignoreCase = true) -> parseHysteria2(raw, forceSalamander = false)
                 raw.startsWith("tuic://", ignoreCase = true) -> parseTuic(raw)
-                raw.startsWith("wg://", ignoreCase = true) -> parseWgUri(raw)
+                raw.startsWith("warp://", ignoreCase = true) -> parseWgUri(raw, isWarp = true)
+                raw.startsWith("wg://", ignoreCase = true) -> parseWgUri(raw, isWarp = false)
+                raw.startsWith("masque://", ignoreCase = true) -> parseMasque(raw)
                 raw.startsWith("ssh://", ignoreCase = true) -> parseSimpleAuthUri(raw, ProtocolType.SSH)
                 raw.startsWith("socks5://", ignoreCase = true) ||
                     raw.startsWith("socks://", ignoreCase = true) -> parseSimpleAuthUri(raw, ProtocolType.SOCKS5)
@@ -84,13 +90,19 @@ object UriConfigParser {
             else -> SecurityLayer.TLS
         }
 
+        val effectiveProtocol = if (protocol == ProtocolType.VLESS && transport == TransportType.SPLIT_HTTP) {
+            ProtocolType.XHTTP
+        } else {
+            protocol
+        }
+
         return VpnNode(
             name = fragment,
             countryCode = inferCountryCode(fragment, host),
             city = fragment.substringBefore("·").trim().take(20),
             host = host,
             port = port,
-            protocol = protocol,
+            protocol = effectiveProtocol,
             transport = transport,
             security = security,
             credential = uri.userInfo.orEmpty(),
@@ -146,8 +158,52 @@ object UriConfigParser {
         )
     }
 
-    private fun parseShadowsocks(raw: String): VpnNode? {
-        val withoutScheme = raw.removePrefix("ss://")
+    private fun parseXhttp(raw: String): VpnNode? {
+        val normalized = "vless://" + raw.removePrefix("xhttp://")
+        return parseVlessOrTrojan(normalized, ProtocolType.VLESS)?.copy(
+            protocol = ProtocolType.XHTTP,
+            transport = TransportType.SPLIT_HTTP
+        )
+    }
+
+    private fun parseMkcp(raw: String): VpnNode? {
+        val normalized = "vless://" + raw.removePrefix("mkcp://")
+        val parsed = parseVlessOrTrojan(normalized, ProtocolType.VLESS) ?: return null
+        val params = parseQuery(URI(normalized).rawQuery)
+        return parsed.copy(
+            protocol = ProtocolType.MKCP,
+            transport = TransportType.KCP,
+            security = SecurityLayer.NONE,
+            obfsType = params["headerType"].orEmpty().ifBlank { "wechat-video" },
+            obfsPassword = params["seed"].orEmpty()
+        )
+    }
+
+    private fun parseMasque(raw: String): VpnNode? {
+        val uri = URI(raw)
+        val host = uri.host ?: return null
+        val port = if (uri.port > 0) uri.port else 443
+        val params = parseQuery(uri.rawQuery)
+        val name = decodeUrl(uri.rawFragment).ifBlank { "MASQUE · $host" }
+        return VpnNode(
+            name = name,
+            countryCode = inferCountryCode(name, host),
+            city = host.take(18),
+            host = host,
+            port = port,
+            protocol = ProtocolType.MASQUE,
+            transport = TransportType.MASQUE,
+            security = SecurityLayer.TLS,
+            credential = params["private_key"].orEmpty().ifBlank { uri.userInfo.orEmpty() },
+            publicKey = params["public_key"].orEmpty(),
+            sni = params["sni"].orEmpty().ifBlank { host },
+            path = params["endpoint"].orEmpty().ifBlank { "https://$host:$port/" },
+            subscriptionName = "Импорт URI"
+        )
+    }
+
+    private fun parseShadowsocks(raw: String, force2022: Boolean): VpnNode? {
+        val withoutScheme = raw.substringAfter("://")
         val fragment = decodeUrl(withoutScheme.substringAfter("#", "")).ifBlank { "Shadowsocks" }
         val mainPart = withoutScheme.substringBefore("#")
 
@@ -160,6 +216,11 @@ object UriConfigParser {
             val decodedUser = decodeBase64Safe(userPart) ?: userPart
             val method = decodedUser.substringBefore(":", "aes-256-gcm")
             val password = decodedUser.substringAfter(":", decodedUser)
+            val proto = if (force2022 || method.startsWith("2022-", ignoreCase = true)) {
+                ProtocolType.SS2022
+            } else {
+                ProtocolType.SHADOWSOCKS
+            }
 
             VpnNode(
                 name = fragment,
@@ -167,7 +228,7 @@ object UriConfigParser {
                 city = host.take(18),
                 host = host,
                 port = port,
-                protocol = ProtocolType.SHADOWSOCKS,
+                protocol = proto,
                 transport = TransportType.TCP,
                 security = SecurityLayer.NONE,
                 credential = password,
@@ -180,29 +241,44 @@ object UriConfigParser {
             val hostPort = decoded.substringAfter("@")
             val host = hostPort.substringBeforeLast(":")
             val port = hostPort.substringAfterLast(":").toIntOrNull() ?: 8388
+            val method = methodPass.substringBefore(":")
+            val proto = if (force2022 || method.startsWith("2022-", ignoreCase = true)) {
+                ProtocolType.SS2022
+            } else {
+                ProtocolType.SHADOWSOCKS
+            }
             VpnNode(
                 name = fragment,
                 countryCode = inferCountryCode(fragment, host),
                 city = host.take(18),
                 host = host,
                 port = port,
-                protocol = ProtocolType.SHADOWSOCKS,
+                protocol = proto,
                 transport = TransportType.TCP,
                 security = SecurityLayer.NONE,
                 credential = methodPass.substringAfter(":"),
-                cipher = methodPass.substringBefore(":"),
+                cipher = method,
                 subscriptionName = "Импорт URI"
             )
         }
     }
 
-    private fun parseHysteria2(raw: String): VpnNode? {
-        val normalized = raw.replaceFirst("hysteria2://", "hy2://", ignoreCase = true)
+    private fun parseHysteria2(raw: String, forceSalamander: Boolean): VpnNode? {
+        val normalized = raw
+            .replaceFirst("hysteria2://", "hy2://", ignoreCase = true)
+            .replaceFirst("hy2s://", "hy2://", ignoreCase = true)
         val uri = URI(normalized)
         val host = uri.host ?: return null
         val port = if (uri.port > 0) uri.port else 443
         val params = parseQuery(uri.rawQuery)
         val name = decodeUrl(uri.rawFragment).ifBlank { "Hysteria2 · $host" }
+        val obfsType = params["obfs"].orEmpty().ifBlank { if (forceSalamander) "salamander" else "" }
+        val obfsPwd = params["obfs-password"].orEmpty()
+        val proto = if (forceSalamander || obfsType.equals("salamander", ignoreCase = true)) {
+            ProtocolType.HY2_SALAMANDER
+        } else {
+            ProtocolType.HYSTERIA2
+        }
 
         return VpnNode(
             name = name,
@@ -210,14 +286,14 @@ object UriConfigParser {
             city = host.take(18),
             host = host,
             port = port,
-            protocol = ProtocolType.HYSTERIA2,
+            protocol = proto,
             transport = TransportType.QUIC,
             security = SecurityLayer.TLS,
             credential = uri.userInfo.orEmpty(),
             sni = params["sni"].orEmpty().ifBlank { host },
             alpn = "h3",
-            obfsType = params["obfs"].orEmpty(),
-            obfsPassword = params["obfs-password"].orEmpty(),
+            obfsType = obfsType,
+            obfsPassword = obfsPwd,
             upMbps = params["upmbps"]?.toIntOrNull() ?: 50,
             downMbps = params["downmbps"]?.toIntOrNull() ?: 200,
             subscriptionName = "Импорт URI"
@@ -250,12 +326,15 @@ object UriConfigParser {
         )
     }
 
-    private fun parseWgUri(raw: String): VpnNode? {
-        val uri = URI(raw)
+    private fun parseWgUri(raw: String, isWarp: Boolean): VpnNode? {
+        val normalized = raw.replaceFirst("warp://", "wg://", ignoreCase = true)
+        val uri = URI(normalized)
         val host = uri.host ?: return null
-        val port = if (uri.port > 0) uri.port else 51820
+        val port = if (uri.port > 0) uri.port else if (isWarp) 2408 else 51820
         val params = parseQuery(uri.rawQuery)
-        val name = decodeUrl(uri.rawFragment).ifBlank { "WireGuard · $host" }
+        val name = decodeUrl(uri.rawFragment).ifBlank { if (isWarp) "WARP · $host" else "WireGuard · $host" }
+        val reserved = params["reserved"].orEmpty()
+        val proto = if (isWarp || reserved.isNotBlank()) ProtocolType.WARP else ProtocolType.WIREGUARD
 
         return VpnNode(
             name = name,
@@ -263,14 +342,15 @@ object UriConfigParser {
             city = host.take(18),
             host = host,
             port = port,
-            protocol = ProtocolType.WIREGUARD,
+            protocol = proto,
             transport = TransportType.UDP,
             security = SecurityLayer.WG_NOISE,
             credential = params["private_key"].orEmpty().ifBlank { uri.userInfo.orEmpty() },
             publicKey = params["public_key"].orEmpty(),
             presharedKey = params["psk"].orEmpty(),
+            shortId = reserved,
             allowedIps = params["allowed_ips"].orEmpty().ifBlank { "0.0.0.0/0, ::/0" },
-            mtuOverride = params["mtu"]?.toIntOrNull(),
+            mtuOverride = params["mtu"]?.toIntOrNull() ?: if (proto == ProtocolType.WARP) 1280 else null,
             awgJunkCount = params["jc"]?.toIntOrNull() ?: 0,
             subscriptionName = "Импорт URI"
         )

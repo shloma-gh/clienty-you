@@ -271,7 +271,7 @@ fun NodesScreen(
                             color = colorScheme.onSurface
                         )
                         Text(
-                            text = "Добавьте подписку или отдельный профиль. Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, TUIC v5, WireGuard, OpenVPN, SSH и SOCKS5.",
+                            text = "Добавьте подписку или отдельный профиль. Поддерживаются VLESS, XHTTP, mKCP, VMess, Trojan, Shadowsocks 2022, Hysteria 2 (+Salamander), WireGuard, WARP и MASQUE.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colorScheme.onSurfaceVariant
                         )
@@ -591,17 +591,28 @@ private fun SubscriptionFolderBlock(
                 }
 
                 if (sub != null) {
-                    FilledTonalIconButton(
-                        onClick = { onRefreshSub(sub) },
-                        enabled = !isRefreshing,
+                    Surface(
+                        color = colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.clickable(enabled = !isRefreshing) { onRefreshSub(sub) }
                     ) {
-                        Icon(
-                            imageVector = ClientyIcons.Refresh,
-                            contentDescription = "Обновить подписку",
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = ClientyIcons.Refresh,
+                                contentDescription = "Обновить подписку",
+                                tint = colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isRefreshing) "..." else "Обновить",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                 }
@@ -812,7 +823,7 @@ private fun ImportUriDialog(
 
                 if (mode == 0) {
                     Text(
-                        text = "vless://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, ssh://, WireGuard INI или Base64.",
+                        text = "vless://, xhttp://, mkcp://, vmess://, trojan://, ss://, ss2022://, hy2://, hy2s://, wg://, warp://, masque://, WireGuard INI или Base64.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )
@@ -1198,35 +1209,47 @@ private fun NodeEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (security == SecurityLayer.REALITY || protocol == ProtocolType.WIREGUARD) {
+                if (security == SecurityLayer.REALITY ||
+                    protocol == ProtocolType.WIREGUARD ||
+                    protocol == ProtocolType.WARP ||
+                    protocol == ProtocolType.MASQUE
+                ) {
                     OutlinedTextField(
                         value = publicKey,
                         onValueChange = { publicKey = it },
-                        label = { Text(if (protocol == ProtocolType.WIREGUARD) "Peer Public Key" else "Reality Public Key (pbk)") },
+                        label = {
+                            Text(
+                                if (protocol == ProtocolType.WIREGUARD || protocol == ProtocolType.WARP || protocol == ProtocolType.MASQUE)
+                                    "Peer Public Key"
+                                else "Reality Public Key (pbk)"
+                            )
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
 
-                if (security == SecurityLayer.REALITY) {
+                if (security == SecurityLayer.REALITY || protocol == ProtocolType.WARP) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = shortId,
                             onValueChange = { shortId = it },
-                            label = { Text("Short ID") },
+                            label = { Text(if (protocol == ProtocolType.WARP) "WARP Reserved (напр. 0,0,0)" else "Short ID") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedTextField(
-                            value = flow,
-                            onValueChange = { flow = it },
-                            label = { Text("Flow") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (security == SecurityLayer.REALITY) {
+                            OutlinedTextField(
+                                value = flow,
+                                onValueChange = { flow = it },
+                                label = { Text("Flow") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
 

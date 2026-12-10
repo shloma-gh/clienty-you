@@ -2,9 +2,13 @@ package app.clienty.vpn
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,7 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,7 +35,9 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,10 +49,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.clienty.vpn.data.model.ConnectionState
 import app.clienty.vpn.data.model.TunnelMode
+import app.clienty.vpn.data.updater.AppUpdateState
 import app.clienty.vpn.ui.ClientyViewModel
 import app.clienty.vpn.ui.icons.ClientyIcons
 import app.clienty.vpn.ui.screens.LogsScreen
@@ -88,9 +100,43 @@ class MainActivity : ComponentActivity() {
             val isPingingAll by viewModel.isPingingAll.collectAsStateWithLifecycle()
             val isRefreshingSubscriptions by viewModel.isRefreshingSubscriptions.collectAsStateWithLifecycle()
             val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
             var destination by remember { mutableStateOf(ClientyDestination.TUNNEL) }
+            var showUpdateDialog by remember { mutableStateOf(false) }
             val context = LocalContext.current
+            val lifecycleOwner = LocalLifecycleOwner.current
+            val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
+            var isBatteryUnrestricted by remember {
+                mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+            }
+
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        isBatteryUnrestricted = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            fun requestBatteryUnrestricted() {
+                runCatching {
+                    val intent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${context.packageName}")
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    context.startActivity(intent)
+                }.onFailure {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            }
 
             val vpnPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
@@ -132,6 +178,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(settings.batteryPromptShown, isBatteryUnrestricted) {
+                if (!settings.batteryPromptShown && !isBatteryUnrestricted) {
+                    viewModel.updateSettings { it.copy(batteryPromptShown = true) }
+                    requestBatteryUnrestricted()
+                }
+            }
+
+            LaunchedEffect(updateState) {
+                if (updateState is AppUpdateState.Downloading || updateState is AppUpdateState.ReadyToInstall) {
+                    showUpdateDialog = true
+                }
+            }
+
             LaunchedEffect(autoConnectRequested) {
                 if (autoConnectRequested && telemetry.state == ConnectionState.DISCONNECTED) {
                     triggerConnectOrToggle()
@@ -154,10 +213,10 @@ class MainActivity : ComponentActivity() {
                 val selectedNode = remember(nodes, selectedNodeId) {
                     nodes.find { it.id == selectedNodeId } ?: nodes.firstOrNull()
                 }
-                val activeSubscriptionName = remember(selectedNode, subscriptions) {
+                val activeSubscription = remember(selectedNode, subscriptions) {
                     selectedNode?.subscriptionId?.let { subId ->
-                        subscriptions.find { it.id == subId }?.name
-                    } ?: selectedNode?.subscriptionName
+                        subscriptions.find { it.id == subId }
+                    }
                 }
                 val pinnedNodes = remember(nodes) {
                     nodes.filter { it.isPinned }
@@ -185,11 +244,19 @@ class MainActivity : ComponentActivity() {
                             ClientyDestination.TUNNEL -> TunnelScreen(
                                 telemetry = telemetry,
                                 selectedNode = selectedNode,
-                                activeSubscriptionName = activeSubscriptionName,
+                                activeSubscription = activeSubscription,
                                 pinnedNodes = pinnedNodes,
                                 settings = settings,
+                                isRefreshingSub = isRefreshingSubscriptions,
+                                isBatteryUnrestricted = isBatteryUnrestricted,
+                                updateState = updateState,
                                 onToggleConnection = { triggerConnectOrToggle() },
                                 onSelectNode = { viewModel.selectNode(it) },
+                                onRefreshActiveSubscription = activeSubscription?.let { sub ->
+                                    { viewModel.refreshSubscription(sub) }
+                                },
+                                onRequestBatteryUnrestricted = { requestBatteryUnrestricted() },
+                                onOpenUpdate = { showUpdateDialog = true },
                                 onOpenNodes = { destination = ClientyDestination.NODES },
                                 onOpenLogs = { destination = ClientyDestination.LOGS },
                                 onPingSelected = { selectedNode?.let { viewModel.pingNode(it) } }
@@ -231,6 +298,12 @@ class MainActivity : ComponentActivity() {
                             )
                             ClientyDestination.SETTINGS -> SettingsScreen(
                                 settings = settings,
+                                updateState = updateState,
+                                onCheckUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                                onDownloadAndInstall = {
+                                    showUpdateDialog = true
+                                    viewModel.downloadAndInstallUpdate()
+                                },
                                 onUpdateSettings = { viewModel.updateSettings(it) },
                                 onOpenLogs = { destination = ClientyDestination.LOGS },
                                 onExportBackup = { viewModel.exportFullBackup() }
@@ -241,6 +314,74 @@ class MainActivity : ComponentActivity() {
                                 onClearLogs = { viewModel.clearLogs() },
                                 onCopyLogs = { viewModel.copyToClipboard("Журнал Clienty You", it) }
                             )
+                        }
+
+                        if (showUpdateDialog) {
+                            when (val u = updateState) {
+                                is AppUpdateState.Available -> AlertDialog(
+                                    onDismissRequest = { showUpdateDialog = false },
+                                    shape = RoundedCornerShape(28.dp),
+                                    title = { Text("Обновление Clienty You ${u.info.versionTag}") },
+                                    text = {
+                                        val sizeMb = if (u.info.apkSizeBytes > 0L) {
+                                            String.format("%.1f МБ", u.info.apkSizeBytes / (1024.0 * 1024.0))
+                                        } else ""
+                                        Text(
+                                            buildString {
+                                                append("Доступна новая версия с GitHub")
+                                                if (sizeMb.isNotBlank()) append(" ($sizeMb)")
+                                                if (u.info.changelog.isNotBlank()) {
+                                                    append("\n\n")
+                                                    append(u.info.changelog)
+                                                }
+                                            }
+                                        )
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = { viewModel.downloadAndInstallUpdate() }) {
+                                            Text("Скачать и установить")
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { showUpdateDialog = false }) {
+                                            Text("Позже")
+                                        }
+                                    }
+                                )
+                                is AppUpdateState.Downloading -> AlertDialog(
+                                    onDismissRequest = {},
+                                    shape = RoundedCornerShape(28.dp),
+                                    title = { Text("Загрузка ${u.info.versionTag}") },
+                                    text = {
+                                        androidx.compose.foundation.layout.Column {
+                                            Text("Скачано ${u.progressPct}%")
+                                            androidx.compose.foundation.layout.Spacer(Modifier.size(12.dp))
+                                            LinearProgressIndicator(
+                                                progress = { u.progressPct / 100f },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    },
+                                    confirmButton = {}
+                                )
+                                is AppUpdateState.ReadyToInstall -> AlertDialog(
+                                    onDismissRequest = { showUpdateDialog = false },
+                                    shape = RoundedCornerShape(28.dp),
+                                    title = { Text("Готово к установке") },
+                                    text = { Text("Версия ${u.info.versionTag} загружена с GitHub.") },
+                                    confirmButton = {
+                                        TextButton(onClick = { viewModel.downloadAndInstallUpdate() }) {
+                                            Text("Установить")
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { showUpdateDialog = false }) {
+                                            Text("Закрыть")
+                                        }
+                                    }
+                                )
+                                else -> {}
+                            }
                         }
 
                         bannerMessage?.let { msg ->

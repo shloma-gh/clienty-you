@@ -29,11 +29,17 @@ object CoreConfigCompiler {
 
     fun isSupportedByXrayCore(protocol: ProtocolType): Boolean = when (protocol) {
         ProtocolType.VLESS,
+        ProtocolType.XHTTP,
+        ProtocolType.MKCP,
         ProtocolType.VMESS,
         ProtocolType.TROJAN,
         ProtocolType.SHADOWSOCKS,
+        ProtocolType.SS2022,
         ProtocolType.HYSTERIA2,
+        ProtocolType.HY2_SALAMANDER,
         ProtocolType.WIREGUARD,
+        ProtocolType.WARP,
+        ProtocolType.MASQUE,
         ProtocolType.SOCKS5,
         ProtocolType.HTTP -> true
         ProtocolType.TUIC,
@@ -171,7 +177,7 @@ object CoreConfigCompiler {
         put("tag", "proxy")
 
         when (node.protocol) {
-            ProtocolType.VLESS -> {
+            ProtocolType.VLESS, ProtocolType.XHTTP, ProtocolType.MKCP -> {
                 put("protocol", "vless")
                 putJsonObject("settings") {
                     putJsonArray("vnext") {
@@ -182,7 +188,9 @@ object CoreConfigCompiler {
                                 add(buildJsonObject {
                                     put("id", node.credential)
                                     put("encryption", "none")
-                                    if (node.flow.isNotBlank()) put("flow", node.flow)
+                                    if (node.flow.isNotBlank() && node.protocol == ProtocolType.VLESS) {
+                                        put("flow", node.flow)
+                                    }
                                     put("level", 0)
                                 })
                             }
@@ -221,21 +229,26 @@ object CoreConfigCompiler {
                     }
                 }
             }
-            ProtocolType.SHADOWSOCKS -> {
+            ProtocolType.SHADOWSOCKS, ProtocolType.SS2022 -> {
                 put("protocol", "shadowsocks")
                 putJsonObject("settings") {
                     putJsonArray("servers") {
                         add(buildJsonObject {
                             put("address", node.host)
                             put("port", node.port)
-                            put("method", node.cipher.ifBlank { "aes-256-gcm" })
+                            val defaultMethod = if (node.protocol == ProtocolType.SS2022) {
+                                "2022-blake3-aes-128-gcm"
+                            } else {
+                                "aes-256-gcm"
+                            }
+                            put("method", node.cipher.ifBlank { defaultMethod })
                             put("password", node.credential)
                             put("level", 0)
                         })
                     }
                 }
             }
-            ProtocolType.HYSTERIA2 -> {
+            ProtocolType.HYSTERIA2, ProtocolType.HY2_SALAMANDER -> {
                 put("protocol", "hysteria")
                 putJsonObject("settings") {
                     put("version", 2)
@@ -243,12 +256,19 @@ object CoreConfigCompiler {
                     put("port", node.port)
                 }
             }
-            ProtocolType.WIREGUARD -> {
+            ProtocolType.WIREGUARD, ProtocolType.WARP -> {
                 put("protocol", "wireguard")
                 putJsonObject("settings") {
                     put("secretKey", node.credential)
                     putJsonArray("address") {
                         add(JsonPrimitive("172.16.0.2/32"))
+                    }
+                    val reservedBytes = parseReservedBytes(node.shortId)
+                    if (reservedBytes.isNotEmpty() || node.protocol == ProtocolType.WARP) {
+                        putJsonArray("reserved") {
+                            val list = if (reservedBytes.size == 3) reservedBytes else listOf(0, 0, 0)
+                            list.forEach { add(JsonPrimitive(it)) }
+                        }
                     }
                     putJsonArray("peers") {
                         add(buildJsonObject {
@@ -264,7 +284,14 @@ object CoreConfigCompiler {
                             if (node.keepaliveSec > 0) put("keepAlive", node.keepaliveSec)
                         })
                     }
-                    put("mtu", node.mtuOverride ?: settings.mtu)
+                    put("mtu", node.mtuOverride ?: if (node.protocol == ProtocolType.WARP) 1280 else settings.mtu)
+                }
+            }
+            ProtocolType.MASQUE -> {
+                put("protocol", "masque")
+                putJsonObject("settings") {
+                    put("address", node.host)
+                    put("port", node.port)
                 }
             }
             ProtocolType.SOCKS5 -> {
@@ -310,12 +337,12 @@ object CoreConfigCompiler {
             }
         }
 
-        if (node.protocol != ProtocolType.WIREGUARD) {
+        if (node.protocol != ProtocolType.WIREGUARD && node.protocol != ProtocolType.WARP) {
             put("streamSettings", buildStreamSettings(node, settings))
         }
 
         if (settings.muxEnabled && node.protocol in listOf(
-                ProtocolType.VLESS, ProtocolType.VMESS, ProtocolType.TROJAN, ProtocolType.SHADOWSOCKS
+                ProtocolType.VLESS, ProtocolType.VMESS, ProtocolType.TROJAN, ProtocolType.SHADOWSOCKS, ProtocolType.SS2022
             ) && node.flow.isBlank()
         ) {
             putJsonObject("mux") {
@@ -327,19 +354,25 @@ object CoreConfigCompiler {
 
     private fun buildStreamSettings(node: VpnNode, settings: ClientySettings): JsonObject = buildJsonObject {
         val network = when {
-            node.protocol == ProtocolType.HYSTERIA2 -> "hysteria"
+            node.protocol == ProtocolType.HYSTERIA2 || node.protocol == ProtocolType.HY2_SALAMANDER -> "hysteria"
+            node.protocol == ProtocolType.MASQUE || node.transport == TransportType.MASQUE -> "masque"
+            node.protocol == ProtocolType.XHTTP || node.transport == TransportType.SPLIT_HTTP -> "xhttp"
+            node.protocol == ProtocolType.MKCP || node.transport == TransportType.KCP -> "kcp"
             node.transport == TransportType.WS -> "ws"
             node.transport == TransportType.GRPC -> "grpc"
             node.transport == TransportType.HTTP_UPGRADE -> "httpupgrade"
-            node.transport == TransportType.SPLIT_HTTP -> "xhttp"
-            node.transport == TransportType.KCP -> "kcp"
+            node.transport == TransportType.XDRIVE -> "xdrive"
             else -> "tcp"
         }
         put("network", network)
 
         val security = when {
-            node.protocol == ProtocolType.HYSTERIA2 -> "tls"
+            node.protocol == ProtocolType.HYSTERIA2 ||
+                node.protocol == ProtocolType.HY2_SALAMANDER ||
+                node.protocol == ProtocolType.MASQUE -> "tls"
             node.protocol == ProtocolType.SHADOWSOCKS ||
+                node.protocol == ProtocolType.SS2022 ||
+                node.protocol == ProtocolType.MKCP ||
                 node.protocol == ProtocolType.SOCKS5 ||
                 node.protocol == ProtocolType.HTTP -> {
                 if (node.security == SecurityLayer.TLS) "tls" else "none"
@@ -393,12 +426,45 @@ object CoreConfigCompiler {
             "xhttp" -> putJsonObject("xhttpSettings") {
                 put("path", node.path.ifBlank { "/" })
                 if (node.sni.isNotBlank()) put("host", node.sni)
+                put("mode", "auto")
             }
-            "hysteria" -> putJsonObject("hysteriaSettings") {
-                put("version", 2)
-                put("auth", node.credential)
-                if (node.upMbps > 0) put("up", "${node.upMbps} mbps")
-                if (node.downMbps > 0) put("down", "${node.downMbps} mbps")
+            "kcp" -> putJsonObject("kcpSettings") {
+                put("mtu", 1350)
+                put("tti", 50)
+                put("uplinkCapacity", 12)
+                put("downlinkCapacity", 100)
+                put("congestion", false)
+                if (node.obfsPassword.isNotBlank()) put("seed", node.obfsPassword)
+                putJsonObject("header") {
+                    put("type", node.obfsType.ifBlank { "wechat-video" })
+                }
+            }
+            "masque" -> putJsonObject("masqueSettings") {
+                put("endpoint", node.path.ifBlank { "https://${node.host}:${node.port}/" })
+                if (node.credential.isNotBlank()) put("privateKey", node.credential)
+                if (node.publicKey.isNotBlank()) put("publicKey", node.publicKey)
+            }
+            "hysteria" -> {
+                putJsonObject("hysteriaSettings") {
+                    put("version", 2)
+                    put("auth", node.credential)
+                    if (node.upMbps > 0) put("up", "${node.upMbps} mbps")
+                    if (node.downMbps > 0) put("down", "${node.downMbps} mbps")
+                }
+                if ((node.protocol == ProtocolType.HY2_SALAMANDER || node.obfsType.equals("salamander", ignoreCase = true)) &&
+                    node.obfsPassword.isNotBlank()
+                ) {
+                    putJsonObject("finalmask") {
+                        putJsonArray("udp") {
+                            add(buildJsonObject {
+                                put("type", "salamander")
+                                putJsonObject("settings") {
+                                    put("password", node.obfsPassword)
+                                }
+                            })
+                        }
+                    }
+                }
             }
         }
 
@@ -492,6 +558,12 @@ object CoreConfigCompiler {
                 )
             })
         }
+    }
+
+    private fun parseReservedBytes(raw: String): List<Int> {
+        val clean = raw.trim().trimStart('[').trimEnd(']')
+        if (clean.isBlank()) return emptyList()
+        return clean.split(",", " ").mapNotNull { it.trim().toIntOrNull()?.coerceIn(0, 255) }.take(3)
     }
 
     private fun formatXrayDns(raw: String, mode: DnsMode): String {

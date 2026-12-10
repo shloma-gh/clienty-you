@@ -37,6 +37,8 @@ import app.clienty.vpn.data.model.SpeedUnit
 import app.clienty.vpn.data.model.TunnelMode
 import app.clienty.vpn.data.model.TunnelTelemetry
 import app.clienty.vpn.data.model.VpnNode
+import app.clienty.vpn.data.model.VpnSubscription
+import app.clienty.vpn.data.updater.AppUpdateState
 import app.clienty.vpn.ui.components.EditorialButton
 import app.clienty.vpn.ui.icons.ClientyIcons
 import app.clienty.vpn.ui.theme.LocalClientyPalette
@@ -46,11 +48,17 @@ import kotlinx.coroutines.delay
 fun TunnelScreen(
     telemetry: TunnelTelemetry,
     selectedNode: VpnNode?,
-    activeSubscriptionName: String?,
+    activeSubscription: VpnSubscription?,
     pinnedNodes: List<VpnNode>,
     settings: ClientySettings,
+    isRefreshingSub: Boolean,
+    isBatteryUnrestricted: Boolean,
+    updateState: AppUpdateState,
     onToggleConnection: () -> Unit,
     onSelectNode: (String) -> Unit,
+    onRefreshActiveSubscription: (() -> Unit)?,
+    onRequestBatteryUnrestricted: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onOpenNodes: () -> Unit,
     onOpenLogs: () -> Unit,
     onPingSelected: () -> Unit,
@@ -158,6 +166,78 @@ fun TunnelScreen(
             }
         }
 
+        if (!isBatteryUnrestricted) {
+            Surface(
+                color = colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Разрешите работу в фоне",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "Чтобы Android не выключал VPN при заблокированном экране",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    EditorialButton(
+                        label = "Разрешить",
+                        primary = true,
+                        height = 36.dp,
+                        onClick = onRequestBatteryUnrestricted
+                    )
+                }
+            }
+        }
+
+        if (updateState is AppUpdateState.Available) {
+            Surface(
+                color = colorScheme.primaryContainer,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Доступно обновление ${updateState.info.versionTag}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Новая версия готова к загрузке с GitHub",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    EditorialButton(
+                        label = "Обновить",
+                        primary = true,
+                        height = 36.dp,
+                        onClick = onOpenUpdate
+                    )
+                }
+            }
+        }
+
         // Primary Hero Card
         if (selectedNode == null) {
             Surface(
@@ -241,16 +321,49 @@ fun TunnelScreen(
 
                     Spacer(modifier = Modifier.height(22.dp))
 
-                    val primaryTitle = activeSubscriptionName?.takeIf { it.isNotBlank() }
+                    val primaryTitle = activeSubscription?.name?.takeIf { it.isNotBlank() }
                         ?: selectedNode.subscriptionName.takeIf { it.isNotBlank() && it != "Локальный профиль" }
                         ?: selectedNode.name
                     val showSeparateNodeLine = primaryTitle != selectedNode.name
 
-                    Text(
-                        text = primaryTitle,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = cardFg
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = primaryTitle,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = cardFg,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (activeSubscription != null && onRefreshActiveSubscription != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                color = cardFg.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.clickable(enabled = !isRefreshingSub, onClick = onRefreshActiveSubscription)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = ClientyIcons.Refresh,
+                                        contentDescription = "Обновить подписку",
+                                        tint = cardFg,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (isRefreshingSub) "..." else "Обновить",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cardFg
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (showSeparateNodeLine) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(

@@ -43,12 +43,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.clienty.vpn.BuildConfig
 import app.clienty.vpn.data.model.AccentChoice
 import app.clienty.vpn.data.model.ClientySettings
 import app.clienty.vpn.data.model.Ipv6Mode
 import app.clienty.vpn.data.model.SpeedUnit
 import app.clienty.vpn.data.model.ThemeMode
 import app.clienty.vpn.data.model.TunnelMode
+import app.clienty.vpn.data.updater.AppUpdateState
 import app.clienty.vpn.ui.components.EditorialButton
 import app.clienty.vpn.ui.components.SettingToggleRow
 import app.clienty.vpn.ui.components.SettingValueRow
@@ -56,14 +58,18 @@ import app.clienty.vpn.ui.icons.ClientyIcons
 
 private enum class SettingsCategory(val title: String) {
     ROOT("Настройки"),
-    TUNNEL("Фон и туннель"),
-    NETWORK("Сеть и пакеты"),
-    APPEARANCE("Оформление")
+    TUNNEL("Фон и работа туннеля"),
+    UPDATES("Подписки и обновления"),
+    NETWORK("Сеть и обход блокировок"),
+    APPEARANCE("Внешний вид")
 }
 
 @Composable
 fun SettingsScreen(
     settings: ClientySettings,
+    updateState: AppUpdateState,
+    onCheckUpdate: () -> Unit,
+    onDownloadAndInstall: () -> Unit,
     onUpdateSettings: ((ClientySettings) -> ClientySettings) -> Unit,
     onOpenLogs: () -> Unit,
     onExportBackup: () -> Unit,
@@ -73,6 +79,7 @@ fun SettingsScreen(
     var currentCategory by remember { mutableStateOf(SettingsCategory.ROOT) }
 
     var showTunnelModeDialog by remember { mutableStateOf(false) }
+    var showSubIntervalDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
     var showIpv6Dialog by remember { mutableStateOf(false) }
     var showFragmentDialog by remember { mutableStateOf(false) }
@@ -99,21 +106,34 @@ fun SettingsScreen(
 
             SettingsCategoryCard(
                 icon = ClientyIcons.TunnelSwitch,
-                title = "Фон и туннель",
+                title = "Фон и работа туннеля",
                 summary = buildString {
                     append(settings.tunnelMode.label)
                     if (settings.autoConnectOnBoot) append(" · Автозапуск")
-                    if (settings.strictKillSwitch) append(" · Kill Switch")
+                    if (settings.strictKillSwitch) append(" · Блокировка без VPN")
                 },
                 onClick = { currentCategory = SettingsCategory.TUNNEL }
             )
 
             SettingsCategoryCard(
+                icon = ClientyIcons.Refresh,
+                title = "Подписки и обновления",
+                summary = buildString {
+                    append(
+                        if (settings.autoUpdateSubscriptions) "Подписки: каждые ${settings.subscriptionIntervalHours} ч."
+                        else "Автообновление подписок выкл."
+                    )
+                    append(" · v${BuildConfig.VERSION_NAME}")
+                },
+                onClick = { currentCategory = SettingsCategory.UPDATES }
+            )
+
+            SettingsCategoryCard(
                 icon = ClientyIcons.Protocol,
-                title = "Сеть и пакеты",
+                title = "Сеть и обход блокировок",
                 summary = buildString {
                     append("MTU ${settings.mtu} · ${settings.ipv6Mode.label}")
-                    if (settings.tlsFragmentEnabled) append(" · TLS Fragment")
+                    if (settings.tlsFragmentEnabled) append(" · Обход DPI")
                     if (settings.muxEnabled) append(" · Mux")
                 },
                 onClick = { currentCategory = SettingsCategory.NETWORK }
@@ -121,7 +141,7 @@ fun SettingsScreen(
 
             SettingsCategoryCard(
                 icon = ClientyIcons.Settings,
-                title = "Оформление",
+                title = "Внешний вид",
                 summary = buildString {
                     append(if (settings.useDynamicColor) "Material You" else settings.accentChoice.label)
                     append(" · ${settings.themeMode.label}")
@@ -131,15 +151,15 @@ fun SettingsScreen(
 
             SettingsCategoryCard(
                 icon = ClientyIcons.Logs,
-                title = "Журнал ядра",
-                summary = "События туннеля, пинга и диагностики",
+                title = "Журнал работы",
+                summary = "События подключения, проверки задержки и ошибки",
                 onClick = onOpenLogs
             )
 
             SettingsCategoryCard(
                 icon = ClientyIcons.Export,
-                title = "Экспорт резервной копии",
-                summary = "Скопировать профили и настройки в JSON",
+                title = "Резервная копия",
+                summary = "Скопировать все серверы и настройки в буфер (JSON)",
                 onClick = onExportBackup
             )
         } else {
@@ -213,50 +233,50 @@ fun SettingsScreen(
                                 icon = ClientyIcons.TunnelSwitch
                             )
                             SettingToggleRow(
-                                title = "Автозапуск при включении",
-                                subtitle = "Восстанавливает туннель после перезагрузки Android",
+                                title = "Включать после перезагрузки",
+                                subtitle = "Автоматически запускает VPN при старте телефона",
                                 checked = settings.autoConnectOnBoot,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoConnectOnBoot = v) } },
                                 icon = ClientyIcons.BootStart
                             )
                             SettingToggleRow(
-                                title = "Переподключение при смене сети",
-                                subtitle = "Отслеживает переход Wi-Fi <-> LTE/5G",
+                                title = "Переподключать при смене сети",
+                                subtitle = "Быстрый переход между Wi-Fi и мобильным интернетом",
                                 checked = settings.reconnectOnNetworkChange,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(reconnectOnNetworkChange = v) } },
                                 icon = ClientyIcons.NetworkSwitch
                             )
                             SettingToggleRow(
-                                title = "Удержание процессора (WakeLock)",
-                                subtitle = "Защита фонового канала от режима Doze",
+                                title = "Не усыплять в фоне",
+                                subtitle = "Мешает системе остановить VPN при выключенном экране",
                                 checked = settings.keepCpuAwake,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(keepCpuAwake = v) } },
                                 icon = ClientyIcons.CpuWake
                             )
                             SettingToggleRow(
-                                title = "Строгий Kill Switch",
-                                subtitle = "Блокирует весь трафик при обрыве VPN",
+                                title = "Блокировать сеть без VPN",
+                                subtitle = "Не пускает приложения в интернет при обрыве туннеля (Kill Switch)",
                                 checked = settings.strictKillSwitch,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(strictKillSwitch = v) } },
                                 icon = ClientyIcons.Lock
                             )
                             SettingToggleRow(
-                                title = "Обход локальной сети (LAN)",
-                                subtitle = "Прямой доступ к 192.168.0.0/16 и 10.0.0.0/8",
+                                title = "Домашняя сеть напрямую",
+                                subtitle = "Роутер, принтеры и адреса 192.168.x работают без VPN",
                                 checked = settings.allowLanBypass,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(allowLanBypass = v) } },
                                 icon = ClientyIcons.LanBypass
                             )
                             SettingToggleRow(
-                                title = "Счетчик трафика в уведомлении",
-                                subtitle = "Показывать RX/TX в статус-баре",
+                                title = "Скорость в шторке уведомлений",
+                                subtitle = "Показывать скачанный и отдаваемый трафик в уведомлении",
                                 checked = settings.showTrafficInNotification,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(showTrafficInNotification = v) } },
                                 icon = ClientyIcons.TrafficNotif
                             )
                             SettingValueRow(
-                                title = "Локальные прокси-порты",
-                                subtitle = "SOCKS5 и HTTP порты на 127.0.0.1",
+                                title = "Порты локального прокси",
+                                subtitle = "Локальные SOCKS5 и HTTP порты на 127.0.0.1",
                                 value = "${settings.localSocksPort} / ${settings.localHttpPort}",
                                 onClick = { showPortsDialog = true },
                                 icon = ClientyIcons.ProxyPort,
@@ -264,84 +284,114 @@ fun SettingsScreen(
                             )
                         }
 
+                        SettingsCategory.UPDATES -> {
+                            SettingToggleRow(
+                                title = "Автообновление подписок",
+                                subtitle = if (settings.autoUpdateSubscriptions) {
+                                    "Включено — списки серверов обновляются каждые ${settings.subscriptionIntervalHours} ч."
+                                } else {
+                                    "Отключено — обновление только вручную"
+                                },
+                                checked = settings.autoUpdateSubscriptions,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(autoUpdateSubscriptions = v) } },
+                                icon = ClientyIcons.Refresh
+                            )
+                            SettingValueRow(
+                                title = "Интервал автообновления подписок",
+                                subtitle = "Выберите период проверки или отключите",
+                                value = if (settings.autoUpdateSubscriptions) "Каждые ${settings.subscriptionIntervalHours} ч." else "Отключено",
+                                onClick = { showSubIntervalDialog = true },
+                                icon = ClientyIcons.TimerSync
+                            )
+                            SettingToggleRow(
+                                title = "Автопроверка обновлений программы",
+                                subtitle = "Проверяет новые версии Clienty You на GitHub",
+                                checked = settings.autoCheckAppUpdates,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(autoCheckAppUpdates = v) } },
+                                icon = ClientyIcons.BootStart
+                            )
+                            val updateValueLabel = when (updateState) {
+                                is AppUpdateState.Checking -> "Проверка..."
+                                is AppUpdateState.Available -> "Скачать ${updateState.info.versionTag}"
+                                is AppUpdateState.Downloading -> "Загрузка ${updateState.progressPct}%"
+                                is AppUpdateState.ReadyToInstall -> "Установить"
+                                is AppUpdateState.UpToDate -> "Актуальная (v${BuildConfig.VERSION_NAME})"
+                                is AppUpdateState.Error -> "Повторить"
+                                AppUpdateState.Idle -> "Проверить (v${BuildConfig.VERSION_NAME})"
+                            }
+                            SettingValueRow(
+                                title = "Обновление Clienty You (GitHub)",
+                                subtitle = "Скачивает новейший APK прямо из релизов GitHub",
+                                value = updateValueLabel,
+                                onClick = {
+                                    when (updateState) {
+                                        is AppUpdateState.Available,
+                                        is AppUpdateState.ReadyToInstall -> onDownloadAndInstall()
+                                        else -> onCheckUpdate()
+                                    }
+                                },
+                                icon = ClientyIcons.Refresh,
+                                showDivider = false
+                            )
+                        }
+
                         SettingsCategory.NETWORK -> {
                             SettingValueRow(
-                                title = "MTU интерфейса TUN",
-                                subtitle = "Рекомендуется 1280–1420 для QUIC / WireGuard",
+                                title = "Размер пакета (MTU)",
+                                subtitle = "Рекомендуется 1280–1420 при нестабильной мобильной сети",
                                 value = "${settings.mtu}",
                                 onClick = { showMtuDialog = true },
                                 icon = ClientyIcons.MtuFrame
                             )
                             SettingValueRow(
-                                title = "Стек IPv6",
+                                title = "Поддержка IPv6",
                                 value = settings.ipv6Mode.label,
                                 onClick = { showIpv6Dialog = true },
                                 icon = ClientyIcons.Ipv6Stack
                             )
                             SettingToggleRow(
-                                title = "Фрагментация TLS ClientHello",
-                                subtitle = "Длина ${settings.tlsFragmentLength} байт · ${settings.tlsFragmentInterval} мс",
+                                title = "Обход DPI (дробление TLS)",
+                                subtitle = "Делит первый пакет HTTPS (${settings.tlsFragmentLength} байт · ${settings.tlsFragmentInterval} мс)",
                                 checked = settings.tlsFragmentEnabled,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(tlsFragmentEnabled = v) } },
                                 icon = ClientyIcons.TlsFragment
                             )
                             if (settings.tlsFragmentEnabled) {
                                 SettingValueRow(
-                                    title = "Параметры TLS Fragment",
+                                    title = "Параметры дробления TLS",
                                     value = "${settings.tlsFragmentLength} / ${settings.tlsFragmentInterval}",
                                     onClick = { showFragmentDialog = true },
                                     icon = ClientyIcons.TlsFragment
                                 )
                             }
                             SettingToggleRow(
-                                title = "Мультиплексирование (Sing-Mux)",
-                                subtitle = "${settings.muxProtocol} · до ${settings.muxMaxStreams} потоков",
+                                title = "Объединение соединений (Mux)",
+                                subtitle = "${settings.muxProtocol} · до ${settings.muxMaxStreams} общих потоков",
                                 checked = settings.muxEnabled,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(muxEnabled = v) } },
                                 icon = ClientyIcons.MuxStreams
                             )
                             if (settings.muxEnabled) {
                                 SettingValueRow(
-                                    title = "Параметры Mux",
+                                    title = "Параметры объединения потоков",
                                     value = "${settings.muxProtocol} (${settings.muxMaxStreams})",
                                     onClick = { showMuxDialog = true },
                                     icon = ClientyIcons.MuxStreams
                                 )
                             }
                             SettingToggleRow(
-                                title = "TCP Fast Open (TFO)",
-                                subtitle = "Ускоренное установление TCP-сессий",
+                                title = "Ускоренный старт TCP (Fast Open)",
+                                subtitle = "Уменьшает задержку при открытии соединений",
                                 checked = settings.tcpFastOpen,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(tcpFastOpen = v) } },
                                 icon = ClientyIcons.FastOpen
                             )
                             SettingToggleRow(
-                                title = "Sniffing протоколов (SNI / HTTP)",
-                                subtitle = "Определение доменного имени для маршрутизации",
+                                title = "Распознавание сайтов (Sniffing)",
+                                subtitle = "Нужно для правил по доменам и блокировки рекламы",
                                 checked = settings.sniffingEnabled,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(sniffingEnabled = v) } },
-                                icon = ClientyIcons.SniffInspect
-                            )
-                            SettingToggleRow(
-                                title = "Автообновление подписок",
-                                subtitle = "Обновлять URL-подписки при запуске раз в ${settings.subscriptionIntervalHours} ч.",
-                                checked = settings.autoUpdateSubscriptions,
-                                onCheckedChange = { v -> onUpdateSettings { it.copy(autoUpdateSubscriptions = v) } },
-                                icon = ClientyIcons.Refresh
-                            )
-                            SettingValueRow(
-                                title = "Интервал обновления подписок",
-                                value = "${settings.subscriptionIntervalHours} ч.",
-                                onClick = {
-                                    val next = when (settings.subscriptionIntervalHours) {
-                                        1 -> 6
-                                        6 -> 12
-                                        12 -> 24
-                                        else -> 1
-                                    }
-                                    onUpdateSettings { it.copy(subscriptionIntervalHours = next) }
-                                },
-                                icon = ClientyIcons.TimerSync,
+                                icon = ClientyIcons.SniffInspect,
                                 showDivider = false
                             )
                         }
@@ -349,22 +399,22 @@ fun SettingsScreen(
                         SettingsCategory.APPEARANCE -> {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 SettingToggleRow(
-                                    title = "Динамические цвета обоев",
-                                    subtitle = "Палитра Material You из системной темы Android",
+                                    title = "Цвета системы (Material You)",
+                                    subtitle = "Автоматически подбирает оттенки под обои Android",
                                     checked = settings.useDynamicColor,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(useDynamicColor = v) } },
                                     icon = ClientyIcons.PaletteTheme
                                 )
                             }
                             SettingValueRow(
-                                title = "Режим темы",
+                                title = "Тема оформления",
                                 value = settings.themeMode.label,
                                 onClick = { showThemeDialog = true },
                                 icon = ClientyIcons.PaletteTheme
                             )
                             if (!settings.useDynamicColor || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                                 SettingValueRow(
-                                    title = "Резервный акцент",
+                                    title = "Цвет акцента",
                                     value = settings.accentChoice.label,
                                     onClick = { showAccentDialog = true },
                                     icon = ClientyIcons.Edit
@@ -395,6 +445,29 @@ fun SettingsScreen(
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    if (showSubIntervalDialog) {
+        OptionChoiceDialog(
+            title = "Интервал обновления подписок",
+            options = listOf(
+                "Каждый час" to 1,
+                "Каждые 3 часа" to 3,
+                "Каждые 6 часов" to 6,
+                "Каждые 12 часов" to 12,
+                "Раз в сутки (24 ч)" to 24,
+                "Отключено" to 0
+            ),
+            selected = if (settings.autoUpdateSubscriptions) settings.subscriptionIntervalHours else 0,
+            onSelect = { hours ->
+                onUpdateSettings {
+                    if (hours <= 0) it.copy(autoUpdateSubscriptions = false)
+                    else it.copy(autoUpdateSubscriptions = true, subscriptionIntervalHours = hours)
+                }
+                showSubIntervalDialog = false
+            },
+            onDismiss = { showSubIntervalDialog = false }
+        )
     }
 
     if (showTunnelModeDialog) {
