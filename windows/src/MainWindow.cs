@@ -746,7 +746,7 @@ namespace ClientyYou.Windows
             }
 
             var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            var subPill = ActionBtn(_state.Subscriptions.Count == 0 ? "Подписки" : "Подписки (" + _state.Subscriptions.Count + ")", false, OpenSubscriptionsDialog);
+            var subPill = ActionBtn("Добавить URL", false, OpenSubscriptionsDialog);
             var clipBtn = TonalIconButton(ClientyIconsWin.Clipboard, OpenImportDialog);
             clipBtn.Margin = new Thickness(8, 0, 8, 0);
             var addBtn = FilledIconButton(ClientyIconsWin.Plus, () => OpenNodeEditor(new VpnNode { Name = "Новый узел", Host = "", Port = 443 }));
@@ -899,6 +899,7 @@ namespace ClientyYou.Windows
             hdr.Children.Add(rightBtns);
             hdr.Children.Add(infoCol);
             hdr.MouseLeftButtonUp += (s, e) => { _expandedFolders[key] = !expanded; RenderCurrentTab(); };
+            if (sub != null) AttachManagementMenu(hdr, () => SubscriptionMenu(sub));
             col.Children.Add(hdr);
 
             if (expanded && items.Count > 0)
@@ -956,6 +957,23 @@ namespace ClientyYou.Windows
                     rd.Children.Add(nInfo);
                     rowCard.Child = rd;
                     rowCard.MouseLeftButtonUp += (s, e) => SelectNode(node.Id);
+                    AttachManagementMenu(rowCard, () =>
+                    {
+                        var menu = new ContextMenu();
+                        AddMenuItem(menu, node.IsPinned ? "Открепить" : "Закрепить", () => {
+                            node.IsPinned = !node.IsPinned; StateStorage.Save(_state); RenderCurrentTab();
+                        });
+                        AddMenuItem(menu, "Проверить задержку", async () => await PingNodeAsync(node));
+                        AddMenuItem(menu, "Редактировать", () => OpenNodeEditor(node));
+                        AddMenuItem(menu, "Копировать профиль", () => System.Windows.Clipboard.SetText(UriConfigParser.ExportToUri(node)));
+                        AddMenuItem(menu, "Удалить профиль", () => {
+                            if (MessageBox.Show(this, "Удалить профиль?", "Профиль", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                            _state.Nodes.RemoveAll(x => x.Id == node.Id);
+                            if (_state.SelectedNodeId == node.Id) _state.SelectedNodeId = _state.Nodes.Select(x => x.Id).FirstOrDefault() ?? "";
+                            StateStorage.Save(_state); RenderCurrentTab();
+                        });
+                        return menu;
+                    });
                     col.Children.Add(rowCard);
                 }
             }
@@ -1487,6 +1505,57 @@ namespace ClientyYou.Windows
             RenderCurrentTab();
         }
 
+        private static void AddMenuItem(ContextMenu menu, string title, Action action)
+        {
+            var item = new MenuItem { Header = title };
+            item.Click += (s, e) => action();
+            menu.Items.Add(item);
+        }
+
+        private void AttachManagementMenu(UIElement element, Func<ContextMenu> createMenu)
+        {
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(550) };
+            bool opened = false;
+            Action open = () => {
+                var menu = createMenu();
+                menu.PlacementTarget = element;
+                menu.IsOpen = true;
+            };
+            timer.Tick += (s, e) => { timer.Stop(); opened = true; open(); };
+            element.PreviewMouseLeftButtonDown += (s, e) => { opened = false; timer.Start(); };
+            element.PreviewMouseLeftButtonUp += (s, e) => { timer.Stop(); if (opened) { e.Handled = true; opened = false; } };
+            element.MouseLeave += (s, e) => timer.Stop();
+            element.MouseRightButtonUp += (s, e) => { e.Handled = true; open(); };
+        }
+
+        private ContextMenu SubscriptionMenu(VpnSubscription sub)
+        {
+            var menu = new ContextMenu();
+            AddMenuItem(menu, "Обновить подписку", async () => await RefreshSubscriptionAsync(sub));
+            AddMenuItem(menu, "Копировать URL", () => System.Windows.Clipboard.SetText(sub.Url));
+            AddMenuItem(menu, "Переименовать", () => {
+                var win = new Window { Title = "Название подписки", Width = 360, Height = 150, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                var panel = new StackPanel { Margin = new Thickness(12) };
+                var box = new TextBox { Text = sub.Name, Margin = new Thickness(0, 0, 0, 8) };
+                panel.Children.Add(box);
+                panel.Children.Add(ActionBtn("Сохранить", true, () => {
+                    if (string.IsNullOrWhiteSpace(box.Text)) return;
+                    sub.Name = box.Text.Trim();
+                    foreach (var node in _state.Nodes.Where(n => n.SubscriptionId == sub.Id)) node.SubscriptionName = sub.Name;
+                    StateStorage.Save(_state); win.Close(); RenderCurrentTab();
+                }));
+                win.Content = panel; win.ShowDialog();
+            });
+            AddMenuItem(menu, "Удалить подписку", () => {
+                if (MessageBox.Show(this, "Удалить подписку и её узлы?", "Подписка", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                _state.Subscriptions.RemoveAll(x => x.Id == sub.Id);
+                _state.Nodes.RemoveAll(n => n.SubscriptionId == sub.Id);
+                if (!_state.Nodes.Any(n => n.Id == _state.SelectedNodeId)) _state.SelectedNodeId = _state.Nodes.Select(n => n.Id).FirstOrDefault() ?? "";
+                StateStorage.Save(_state); RenderCurrentTab();
+            });
+            return menu;
+        }
+
         private void OpenSubscriptionsDialog()
         {
             var win = new Window { Title = "Подписки", Width = 420, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this, Background = Brush(_pal.Bg) };
@@ -1506,24 +1575,6 @@ namespace ClientyYou.Windows
                 await AddSubscriptionAsync(nameBox.Text, urlBox.Text);
             }));
 
-            var list = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
-            foreach (var sub in _state.Subscriptions.ToList())
-            {
-                var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
-                row.Children.Add(new TextBlock { Text = string.Format("{0} ({1} узд.)", sub.Name, sub.NodeCount), Foreground = Brush(_pal.Ink), VerticalAlignment = VerticalAlignment.Center });
-                var del = ActionBtn("Удалить", false, () =>
-                {
-                    _state.Subscriptions.RemoveAll(x => x.Id == sub.Id);
-                    _state.Nodes.RemoveAll(n => n.SubscriptionId == sub.Id);
-                    StateStorage.Save(_state);
-                    win.Close();
-                    RenderCurrentTab();
-                });
-                DockPanel.SetDock(del, Dock.Right);
-                row.Children.Add(del);
-                list.Children.Add(row);
-            }
-            sp.Children.Add(list);
             win.Content = new ScrollViewer { Content = sp };
             win.ShowDialog();
         }
@@ -1563,6 +1614,7 @@ namespace ClientyYou.Windows
             addBtn(node.IsPinned ? "Открепить с главного экрана" : "Закрепить на главном экране", () => { node.IsPinned = !node.IsPinned; StateStorage.Save(_state); RenderCurrentTab(); });
             addBtn("Проверить задержку (TCP Ping)", async () => await PingNodeAsync(node));
             addBtn("Редактировать параметры", () => OpenNodeEditor(node));
+            addBtn("Копировать профиль", () => System.Windows.Clipboard.SetText(UriConfigParser.ExportToUri(node)));
             addBtn("Просмотр JSON и URI ссылки", () =>
             {
                 var cfg = SingBoxConfigBuilder.BuildJson(node, _state.Settings);

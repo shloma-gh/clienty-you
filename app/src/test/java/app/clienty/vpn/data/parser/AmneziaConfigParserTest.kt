@@ -73,4 +73,33 @@ class AmneziaConfigParserTest {
         assertTrue(AmneziaConfigParser.parse(profile.replace("Jc = 4", "UnknownObfuscation = 4")).isEmpty())
         assertTrue(AmneziaConfigParser.parse(bundle("{\"config\":\"invalid\"}").dropLast(10)).isEmpty())
     }
+
+    @Test fun importsNamedLinksAndContainersInMixedSubscriptions() {
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(profile.toByteArray())
+        assertEquals(1, UriConfigParser.parseBatch("vpn://$encoded").size)
+        val mixed = "awg://$encoded#Germany%20One\n" +
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443#Other\n" +
+            "amneziawg://$encoded#France"
+        val nodes = UriConfigParser.parseBatch(mixed)
+        assertEquals(3, nodes.size)
+        assertEquals("Germany One", nodes.first().name)
+        assertEquals("France", nodes.last().name)
+        val container = buildJsonObject {
+            put("type", "amneziawg")
+            put("servers", buildJsonArray {
+                add(buildJsonObject { put("name", "Germany"); put("config", encoded) })
+                add(buildJsonObject { put("config", "invalid!") })
+            })
+        }.toString()
+        assertEquals("Germany", UriConfigParser.parseBatch(container).single().name)
+        assertEquals(1, UriConfigParser.parseBatch(bundle(profile).removePrefix("vpn://")).size)
+    }
+
+    @Test fun importsDeviceSection() {
+        val device = "[Device]\nJc = 4\n" + profile.replace("Jc = 4", "")
+        val node = AmneziaConfigParser.parse(device).single()
+        assertEquals(app.clienty.vpn.data.model.ProtocolType.AMNEZIAWG, node.protocol)
+        val hex = "01".repeat(32)
+        assertEquals(1, AmneziaConfigParser.parse(profile.replace("HeaderProtectionKey = $key", "HeaderProtectionKey = $hex")).size)
+    }
 }

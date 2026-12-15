@@ -279,6 +279,7 @@ class MainActivity : ComponentActivity() {
                                 onRefreshSubscription = { viewModel.refreshSubscription(it) },
                                 onRefreshAllSubscriptions = { viewModel.refreshAllSubscriptions() },
                                 onDeleteSubscription = { viewModel.deleteSubscription(it) },
+                                onRenameSubscription = { sub, name -> viewModel.renameSubscription(sub, name) },
                                 onReadClipboard = { viewModel.readClipboardText() },
                                 onCompileConfig = { viewModel.compileNodeConfig(it) },
                                 onCopyText = { label, text -> viewModel.copyToClipboard(label, text) }

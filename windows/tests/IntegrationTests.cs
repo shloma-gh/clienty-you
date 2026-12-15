@@ -21,6 +21,13 @@ public static class IntegrationTests
         var key = Convert.ToBase64String(Enumerable.Repeat((byte)1, 32).ToArray());
         var conf = "[Interface]\nPrivateKey = " + key + "\nAddress = 10.8.0.2/32, fd00::2/128\nDNS = 1.1.1.1\nJc = 4\nS1 = 15\nS2 = 20\nS3 = 12\nS4 = 12\nH1 = 100-110\nH2 = 200-210\nH3 = 300-310\nH4 = 400-410\nI1 = <b 0xaabb><r 20>\nHeaderProtectionKey = " + key + "\nRandomTrailers = on\n[Peer]\nPublicKey = " + key + "\nEndpoint = [2001:db8::1]:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n";
         var node = UriConfigParser.ParseBatch(conf).Single();
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(conf)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Check(UriConfigParser.ParseBatch("vpn://" + encoded).Single().Protocol == ProtocolType.AmneziaWG, "3x-ui plain config envelope");
+        var mixed = UriConfigParser.ParseBatch("awg://" + encoded + "#Germany%20One\nvless://11111111-1111-1111-1111-111111111111@example.com:443#Other\namneziawg://" + encoded + "#France");
+        Check(mixed.Count == 3 && mixed[0].Name == "Germany One" && mixed[2].Name == "France", "Mixed AWG links");
+        var container = "{\"type\":\"amneziawg\",\"servers\":[{\"name\":\"Germany\",\"config\":\"" + encoded + "\"},{\"config\":\"invalid!\"}]}";
+        Check(UriConfigParser.ParseBatch(container).Single().Name == "Germany", "AWG container");
+        Check(AmneziaConfigParser.Parse("[Device]\nJc = 4\n" + conf.Replace("Jc = 4", "")).Single().Protocol == ProtocolType.AmneziaWG, "Device section");
         Check(node.Protocol == ProtocolType.AmneziaWG && node.Host == "2001:db8::1", "AWG / IPv6 import");
         Check(UriConfigParser.ExportToUri(node).Contains("H1 = 100-110"), "AWG parameters lost during export");
         Check(UriConfigParser.ParseBatch(conf.Replace("DNS = 1.1.1.1", "PostUp = arbitrary-command")).Count == 0, "Shell hook accepted");

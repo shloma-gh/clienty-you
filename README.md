@@ -55,3 +55,14 @@ The portable output is `windows/build/ClientyYou.exe`; it embeds sing-box, Wintu
 Android unit tests cover qCompress Amnezia bundles, IPv6, preservation of AWG parameters and invalid configuration rejection. Windows integration tests additionally exercise actual subscription HTTP requests against a local test server, verify stable HWID headers and server denial handling, and smoke-test the compiled native DLL ABI/keypair generation. A GitHub Actions template for both platforms is provided in `docs/ci-build.yml.example`; enabling it requires repository credentials with workflow access. Its Android artifacts are development builds; production APKs require the existing private signing key.
 
 Full tunnel connectivity requires an AWG test server and an Android device; build/unit tests alone do not verify a remote handshake.
+# Обновление подписок и управление
+
+Clienty You распознаёт AmneziaWG из подписок с `vpn://` (включая Base64 обычного
+`.conf` из 3x-ui и сжатые контейнеры), `awg://`, `amneziawg://` и JSON-контейнеров
+со списком серверов. Поддерживаются смешанные списки ссылок.
+
+На Android удерживайте заголовок подписки или карточку профиля во вкладке
+«Узлы». В Windows используйте правую кнопку мыши или удержание. Меню подписки
+содержит обновление, копирование URL, переименование и удаление. Меню профиля
+позволяет копировать, редактировать, закреплять и удалять профиль.
+

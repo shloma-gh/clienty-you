@@ -302,6 +302,13 @@ class ClientyViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun renameSubscription(sub: VpnSubscription, name: String) {
+        viewModelScope.launch {
+            repository.upsertSubscription(sub.copy(name = name))
+            repository.renameSubscriptionNodes(sub.id, name)
+        }
+    }
+
     fun deleteSubscription(subscriptionId: String) {
         viewModelScope.launch {
             repository.deleteSubscription(subscriptionId)

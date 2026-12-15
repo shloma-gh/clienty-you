@@ -152,6 +152,10 @@ class ClientyRepository(private val context: Context) {
         upsertSubscription(subscription.copy(nodeCount = taggedNodes.size))
     }
 
+    suspend fun renameSubscriptionNodes(id: String, name: String) {
+        saveNodes(nodesFlow.first().map { if (it.subscriptionId == id) it.copy(subscriptionName = name) else it })
+    }
+
     suspend fun deleteSubscription(subscriptionId: String) {
         val remainingSubs = subscriptionsFlow.first().filterNot { it.id == subscriptionId }
         saveSubscriptions(remainingSubs)

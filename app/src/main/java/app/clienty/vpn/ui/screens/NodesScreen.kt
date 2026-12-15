@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package app.clienty.vpn.ui.screens
 
 import android.content.Intent
@@ -8,6 +10,7 @@ import app.clienty.vpn.data.parser.AmneziaConfigParser
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,6 +96,7 @@ fun NodesScreen(
     onRefreshSubscription: (VpnSubscription) -> Unit,
     onRefreshAllSubscriptions: () -> Unit,
     onDeleteSubscription: (String) -> Unit,
+    onRenameSubscription: (VpnSubscription, String) -> Unit,
     onReadClipboard: () -> String,
     onCompileConfig: (VpnNode) -> String,
     onCopyText: (String, String) -> Unit,
@@ -109,6 +113,9 @@ fun NodesScreen(
     var showSubscriptionsDialog by remember { mutableStateOf(false) }
     var inspectingNode by remember { mutableStateOf<VpnNode?>(null) }
     var menuNode by remember { mutableStateOf<VpnNode?>(null) }
+    var menuSub by remember { mutableStateOf<VpnSubscription?>(null) }
+    var renameSub by remember { mutableStateOf<VpnSubscription?>(null) }
+    var deleteSub by remember { mutableStateOf<VpnSubscription?>(null) }
 
     val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -206,7 +213,7 @@ fun NodesScreen(
                     modifier = Modifier.clickable { showSubscriptionsDialog = true }
                 ) {
                     Text(
-                        text = if (subscriptions.isEmpty()) "Подписки" else "Подписки (${subscriptions.size})",
+                        text = "Добавить URL",
                         style = MaterialTheme.typography.labelLarge,
                         color = colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -396,6 +403,7 @@ fun NodesScreen(
                             statusWarningColor = palette.statusWarning,
                             onToggleExpand = { expandedFolders[folder.key] = !isExpanded },
                             onRefreshSub = { sub -> onRefreshSubscription(sub) },
+                            onSubMenu = { menuSub = it },
                             onSelectNode = onSelectNode,
                             onPingNode = onPingNode,
                             onOpenMenu = { menuNode = it }
@@ -413,6 +421,49 @@ fun NodesScreen(
         }
     }
 
+    menuSub?.let { sub ->
+        AlertDialog(
+            onDismissRequest = { menuSub = null },
+            title = { Text(sub.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NodeActionItem(label = "Обновить подписку", onClick = {
+                        menuSub = null
+                        if (!isRefreshingSubscriptions) onRefreshSubscription(sub)
+                    })
+                    NodeActionItem(label = "Копировать URL", onClick = {
+                        onCopyText("URL подписки", sub.url)
+                        menuSub = null
+                    })
+                    NodeActionItem(label = "Переименовать", onClick = { renameSub = sub; menuSub = null })
+                    NodeActionItem(label = "Удалить подписку", isDestructive = true, onClick = { deleteSub = sub; menuSub = null })
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { menuSub = null }) { Text("Закрыть") } }
+        )
+    }
+    renameSub?.let { sub ->
+        var name by remember(sub.id) { mutableStateOf(sub.name) }
+        AlertDialog(
+            onDismissRequest = { renameSub = null },
+            title = { Text("Название подписки") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+            confirmButton = { TextButton(onClick = {
+                if (name.isNotBlank()) { onRenameSubscription(sub, name.trim()); renameSub = null }
+            }) { Text("Сохранить") } },
+            dismissButton = { TextButton(onClick = { renameSub = null }) { Text("Отмена") } }
+        )
+    }
+    deleteSub?.let { sub ->
+        AlertDialog(
+            onDismissRequest = { deleteSub = null },
+            title = { Text("Удалить подписку?") },
+            text = { Text("«${sub.name}» и её узлы будут удалены.") },
+            confirmButton = { TextButton(onClick = { onDeleteSubscription(sub.id); deleteSub = null }) { Text("Удалить") } },
+            dismissButton = { TextButton(onClick = { deleteSub = null }) { Text("Отмена") } }
+        )
+    }
     menuNode?.let { node ->
         AlertDialog(
             onDismissRequest = { menuNode = null },
@@ -456,6 +507,13 @@ fun NodesScreen(
                         }
                     )
                     NodeActionItem(
+                        label = "Копировать профиль",
+                        onClick = {
+                            onCopyText("Профиль", UriConfigParser.exportToUri(node))
+                            menuNode = null
+                        }
+                    )
+                    NodeActionItem(
                         label = "Удалить профиль",
                         isDestructive = true,
                         onClick = {
@@ -491,7 +549,7 @@ fun NodesScreen(
 
     if (showSubscriptionsDialog) {
         SubscriptionsDialog(
-            subscriptions = subscriptions,
+            subscriptions = emptyList(),
             isRefreshing = isRefreshingSubscriptions,
             initialClipboardUrl = onReadClipboard().let {
                 val t = it.trim()
@@ -538,6 +596,7 @@ private fun SubscriptionFolderBlock(
     statusWarningColor: androidx.compose.ui.graphics.Color,
     onToggleExpand: () -> Unit,
     onRefreshSub: (VpnSubscription) -> Unit,
+    onSubMenu: (VpnSubscription) -> Unit,
     onSelectNode: (String) -> Unit,
     onPingNode: (VpnNode) -> Unit,
     onOpenMenu: (VpnNode) -> Unit
@@ -555,7 +614,7 @@ private fun SubscriptionFolderBlock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand)
+                    .combinedClickable(onClick = onToggleExpand, onLongClick = { if (sub != null) onSubMenu(sub) })
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -641,7 +700,7 @@ private fun SubscriptionFolderBlock(
                             border = if (isSelected) BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelectNode(node.id) }
+                                .combinedClickable(onClick = { onSelectNode(node.id) }, onLongClick = { onOpenMenu(node) })
                         ) {
                             Row(
                                 modifier = Modifier
@@ -928,7 +987,7 @@ private fun SubscriptionsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Подписки",
+                    text = "Добавить подписку",
                     style = MaterialTheme.typography.headlineMedium,
                     color = colorScheme.onSurface
                 )

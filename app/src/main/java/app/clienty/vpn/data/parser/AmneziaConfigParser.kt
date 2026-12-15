@@ -17,9 +17,17 @@ object AmneziaConfigParser {
 
     private fun extract(raw: String, depth: Int): List<VpnNode> {
         require(depth < 24 && raw.length <= MAX_BYTES) { "Слишком большой или вложенный конфиг Amnezia" }
+        val scheme = listOf("awg://", "amneziawg://", "wireguard://").firstOrNull { raw.startsWith(it, true) }
+        if (scheme != null) {
+            val payload = raw.substring(scheme.length).substringBefore('#').trim()
+            val name = runCatching { java.net.URLDecoder.decode(raw.substringAfter('#', "").replace("+", "%2B"), "UTF-8") }.getOrDefault("")
+            return decodeConfig(payload, depth + 1).map { if (name.isBlank()) it else it.copy(name = name) }
+        }
         if (raw.startsWith("vpn://", true)) {
-            val packed = Base64.getUrlDecoder().decode(raw.substring(6).filterNot { it.isWhitespace() }.replace('+', '-').replace('/', '_'))
+            val packed = Base64.getUrlDecoder().decode(raw.substring(6).substringBefore('#').filterNot { it.isWhitespace() }.replace('+', '-').replace('/', '_'))
             if (packed.firstOrNull() == '{'.code.toByte()) return extract(packed.toString(Charsets.UTF_8), depth + 1)
+            // 3x-ui also wraps plain UTF-8 .conf files in vpn:// Base64.
+            if (packed.firstOrNull() == '['.code.toByte()) return extract(packed.toString(Charsets.UTF_8), depth + 1)
             require(packed.size > 6 && packed.size <= MAX_BYTES)
             val declared = java.nio.ByteBuffer.wrap(packed, 0, 4).int
             require(declared in 1..MAX_BYTES)
@@ -41,7 +49,12 @@ object AmneziaConfigParser {
         }
         if (raw.contains("[Interface]", true) && raw.contains("[Peer]", true)) {
             // The upstream parser rejects unknown keys, including shell hooks; nothing is executed.
-            val config = Config.parse(raw.byteInputStream())
+            val normalized = raw.replace(Regex("(?im)^[ \\t]*\\[Device\\][ \\t]*\\r?$"), "[Interface]")
+                .replace(Regex("(?im)^([ \\t]*HeaderProtectionKey[ \\t]*=[ \\t]*)([0-9a-f]{64})[ \\t]*\\r?$")) { match ->
+                    val bytes = match.groupValues[2].chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    match.groupValues[1] + Base64.getEncoder().encodeToString(bytes)
+                }
+            val config = Config.parse(normalized.byteInputStream())
             require(config.getInterface().addresses.isNotEmpty() && config.peers.isNotEmpty())
             val peer = config.peers.first { it.endpoint.isPresent }
             val endpoint = peer.endpoint.orElseThrow { IllegalArgumentException("Нет Endpoint") }
@@ -64,14 +77,35 @@ object AmneziaConfigParser {
         return emptyList()
     }
 
+    private fun decodeConfig(payload: String, depth: Int): List<VpnNode> {
+        require(depth < 24 && payload.length <= MAX_BYTES)
+        val clean = payload.filterNot { it.isWhitespace() }.replace('-', '+').replace('_', '/')
+        val decoded = Base64.getDecoder().decode(clean).toString(Charsets.UTF_8).trim()
+        return if (decoded.startsWith("[") || decoded.startsWith("{")) extract(decoded, depth + 1)
+        else extract("vpn://$payload", depth + 1)
+    }
+
     private fun walk(value: JsonElement, depth: Int): List<VpnNode> {
         require(depth < 24)
+        if (value is JsonObject && value["servers"] is JsonArray &&
+            (value["type"] as? JsonPrimitive)?.contentOrNull?.lowercase() in setOf("amneziawg", "awg", "wireguard", "wg")) {
+            return (value["servers"] as JsonArray).flatMap { entry ->
+                runCatching {
+                    val obj = entry.jsonObject
+                    val config = obj["config"]!!.jsonPrimitive.content
+                    val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val nodes = if (config.trimStart().startsWith("[")) extract(config.trim(), depth + 1)
+                        else decodeConfig(config, depth + 1)
+                    nodes.map { if (name.isBlank()) it else it.copy(name = name) }
+                }.getOrDefault(emptyList())
+            }
+        }
         return when (value) {
             is JsonObject -> value.values.flatMap { walk(it, depth + 1) }
             is JsonArray -> value.flatMap { walk(it, depth + 1) }
             is JsonPrimitive -> if (value.isString) {
                 val s = value.content.trim()
-                if (s.startsWith("vpn://", true) || s.startsWith("{") || s.contains("[Interface]", true)) extract(s, depth + 1)
+                if (listOf("vpn://", "awg://", "amneziawg://", "wireguard://").any { s.startsWith(it, true) } || s.startsWith("{") || s.contains("[Interface]", true)) extract(s, depth + 1)
                 else emptyList()
             } else emptyList()
         }

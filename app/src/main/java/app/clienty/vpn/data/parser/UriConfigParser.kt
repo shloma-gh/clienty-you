@@ -19,39 +19,26 @@ object UriConfigParser {
     fun parseBatch(rawInput: String): List<VpnNode> {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return emptyList()
-        if (trimmed.startsWith("vpn://", true) || trimmed.startsWith("{") || trimmed.startsWith("[Interface]", true)) {
+        // Subscriptions may mix Amnezia and ordinary proxy links.
+        if (trimmed.startsWith("{") || trimmed.startsWith("[{") ||
+            (trimmed.contains("[Interface]", ignoreCase = true) && trimmed.contains("[Peer]", ignoreCase = true)))
             return AmneziaConfigParser.parse(trimmed)
-        }
-
-        // Try WireGuard INI block first if it contains [Interface]
-        if (trimmed.contains("[Interface]", ignoreCase = true) &&
-            trimmed.contains("[Peer]", ignoreCase = true)
-        ) {
-            return AmneziaConfigParser.parse(trimmed)
-        }
-
-        val candidates = if (!trimmed.contains("://")) {
-            val amnezia = AmneziaConfigParser.parse(trimmed)
-            if (amnezia.isNotEmpty()) return amnezia
-            val decoded = decodeBase64Safe(trimmed).orEmpty()
-            if (decoded.contains("[Interface]", true) || decoded.trimStart().startsWith("{") || decoded.startsWith("vpn://", true))
+        if (!trimmed.contains("://")) {
+            val packed = AmneziaConfigParser.parse(trimmed)
+            if (packed.isNotEmpty()) return packed
+            val decoded = decodeBase64Safe(trimmed) ?: return emptyList()
+            if (decoded.trimStart().startsWith("{") || decoded.contains("[Interface]", ignoreCase = true))
                 return AmneziaConfigParser.parse(decoded)
-            decoded.lines()
-        } else {
-            trimmed.lines()
+            return decoded.lineSequence().mapNotNull { parseSingleUri(it.trim()) }.toList()
         }
-
-        return candidates.mapNotNull { line ->
-            val clean = line.trim()
-            if (clean.isEmpty() || clean.startsWith("#")) null else parseSingleUri(clean)
-        }
+        return trimmed.lineSequence().mapNotNull { parseSingleUri(it.trim()) }.toList()
     }
 
     fun parseSingleUri(uriString: String): VpnNode? {
         val raw = uriString.trim()
         return runCatching {
             when {
-                raw.startsWith("vpn://", ignoreCase = true) -> AmneziaConfigParser.parse(raw).firstOrNull()
+                listOf("vpn://", "awg://", "amneziawg://", "wireguard://").any { raw.startsWith(it, true) } -> AmneziaConfigParser.parse(raw).firstOrNull()
                 raw.startsWith("vless://", ignoreCase = true) -> parseVlessOrTrojan(raw, ProtocolType.VLESS)
                 raw.startsWith("xhttp://", ignoreCase = true) -> parseXhttp(raw)
                 raw.startsWith("mkcp://", ignoreCase = true) -> parseMkcp(raw)

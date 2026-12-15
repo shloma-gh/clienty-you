@@ -35,23 +35,20 @@ namespace ClientyYou.Windows
             var result = new List<VpnNode>();
             if (string.IsNullOrWhiteSpace(rawInput)) return result;
             var trimmed = rawInput.Trim();
-            if (trimmed.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("{") || trimmed.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (trimmed.StartsWith("{") || trimmed.StartsWith("[{") || trimmed.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0)
                 return AmneziaConfigParser.Parse(trimmed);
-
             IEnumerable<string> lines;
             if (!trimmed.Contains("://"))
             {
-                var amnezia = AmneziaConfigParser.Parse(trimmed);
-                if (amnezia.Count > 0) return amnezia;
+                var packed = AmneziaConfigParser.Parse(trimmed);
+                if (packed.Count > 0) return packed;
                 var decoded = DecodeBase64Safe(trimmed);
-                if (decoded != null && (decoded.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0 || decoded.TrimStart().StartsWith("{") || decoded.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase)))
+                if (decoded == null) return result;
+                if (decoded.TrimStart().StartsWith("{") || decoded.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0)
                     return AmneziaConfigParser.Parse(decoded);
-                lines = decoded != null ? decoded.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
+                lines = decoded.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             }
-            else
-            {
-                lines = trimmed.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            }
+            else lines = trimmed.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
 
             foreach (var rawLine in lines)
             {
@@ -68,7 +65,7 @@ namespace ClientyYou.Windows
             try
             {
                 if (raw.StartsWith("vless://", StringComparison.OrdinalIgnoreCase)) return ParseVlessOrTrojan(raw, ProtocolType.VLESS);
-                if (raw.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase)) return AmneziaConfigParser.Parse(raw).FirstOrDefault();
+                if (new[] { "vpn://", "awg://", "amneziawg://", "wireguard://" }.Any(x => raw.StartsWith(x, StringComparison.OrdinalIgnoreCase))) return AmneziaConfigParser.Parse(raw).FirstOrDefault();
                 if (raw.StartsWith("trojan://", StringComparison.OrdinalIgnoreCase)) return ParseVlessOrTrojan(raw, ProtocolType.Trojan);
                 if (raw.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase)) return ParseVmess(raw);
                 if (raw.StartsWith("ss://", StringComparison.OrdinalIgnoreCase)) return ParseShadowsocks(raw);

@@ -24,12 +24,21 @@ namespace ClientyYou.Windows
         private static List<VpnNode> Extract(string raw, int depth)
         {
             if (depth >= 12 || raw.Length > MaxBytes) throw new InvalidDataException("Слишком большой конфиг Amnezia");
+            var scheme = new[] { "awg://", "amneziawg://", "wireguard://" }.FirstOrDefault(x => raw.StartsWith(x, StringComparison.OrdinalIgnoreCase));
+            if (scheme != null) {
+                var parts = raw.Substring(scheme.Length).Split(new[] { '#' }, 2);
+                var name = parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : "";
+                var nodes = DecodeConfig(parts[0], depth + 1);
+                if (!string.IsNullOrWhiteSpace(name)) foreach (var node in nodes) node.Name = name;
+                return nodes;
+            }
             if (raw.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase))
             {
                 string b64 = raw.Substring(6).Trim().Replace('-', '+').Replace('_', '/');
                 b64 = b64.PadRight((b64.Length + 3) / 4 * 4, '=');
                 byte[] packed = Convert.FromBase64String(b64);
                 if (packed.Length > 0 && packed[0] == (byte)'{') return Extract(Encoding.UTF8.GetString(packed), depth + 1);
+                if (packed.Length > 0 && packed[0] == (byte)'[') return Extract(Encoding.UTF8.GetString(packed), depth + 1);
                 if (packed.Length < 10 || packed.Length > MaxBytes) throw new InvalidDataException();
                 long declared = ((long)packed[0] << 24) | ((long)packed[1] << 16) | ((long)packed[2] << 8) | packed[3];
                 if (declared < 1 || declared > MaxBytes || (packed[4] & 15) != 8 || ((packed[4] << 8) + packed[5]) % 31 != 0 || (packed[5] & 32) != 0) throw new InvalidDataException();
@@ -59,14 +68,41 @@ namespace ClientyYou.Windows
             return new List<VpnNode>();
         }
 
+        private static List<VpnNode> DecodeConfig(string payload, int depth)
+        {
+            if (payload.Length > MaxBytes || depth >= 12) throw new InvalidDataException();
+            var clean = Regex.Replace(payload, @"\s", "").Replace('-', '+').Replace('_', '/');
+            clean = clean.PadRight((clean.Length + 3) / 4 * 4, '=');
+            var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(clean)).Trim();
+            if (decoded.StartsWith("[") || decoded.StartsWith("{")) return Extract(decoded, depth + 1);
+            return Extract("vpn://" + payload, depth + 1);
+        }
+
         private static List<VpnNode> Walk(object value, int depth)
         {
             if (depth >= 12) throw new InvalidDataException();
             var result = new List<VpnNode>();
+            var container = value as IDictionary<string, object>;
+            if (container != null && container.ContainsKey("type") && container.ContainsKey("servers") &&
+                new[] { "amneziawg", "awg", "wireguard", "wg" }.Contains(Convert.ToString(container["type"]).ToLowerInvariant())) {
+                var servers = container["servers"] as IEnumerable;
+                if (servers == null) return result;
+                foreach (var item in servers) {
+                    try {
+                        var obj = item as IDictionary<string, object>;
+                        var cfg = Convert.ToString(obj["config"]);
+                        var name = obj.ContainsKey("name") ? Convert.ToString(obj["name"]) : "";
+                        var nodes = cfg.TrimStart().StartsWith("[") ? Extract(cfg.Trim(), depth + 1) : DecodeConfig(cfg, depth + 1);
+                        if (!string.IsNullOrWhiteSpace(name)) foreach (var node in nodes) node.Name = name;
+                        result.AddRange(nodes);
+                    } catch { }
+                }
+                return result;
+            }
             var text = value as string;
             if (text != null) {
                 text = text.Trim();
-                if (text.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("{") || text.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (new[] { "vpn://", "awg://", "amneziawg://", "wireguard://" }.Any(x => text.StartsWith(x, StringComparison.OrdinalIgnoreCase)) || text.StartsWith("{") || text.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0)
                     result.AddRange(Extract(text, depth + 1));
             } else {
                 var map = value as IDictionary<string, object>;
@@ -83,13 +119,18 @@ namespace ClientyYou.Windows
             foreach (var source in raw.Split('\n')) {
                 var line = source.Split('#')[0].Trim();
                 if (line.Length == 0) continue;
-                if (line.Equals("[Interface]", StringComparison.OrdinalIgnoreCase)) { inInterface = true; inPeer = false; }
+                if (line.Equals("[Interface]", StringComparison.OrdinalIgnoreCase) || line.Equals("[Device]", StringComparison.OrdinalIgnoreCase)) { inInterface = true; inPeer = false; }
                 else if (line.Equals("[Peer]", StringComparison.OrdinalIgnoreCase)) { inInterface = false; inPeer = true; }
                 else {
                     int eq = line.IndexOf('=');
                     if (eq < 1 || (!inInterface && !inPeer)) throw new InvalidDataException("Некорректный конфиг AmneziaWG");
                     var key = line.Substring(0, eq).Trim().ToLowerInvariant();
                     var val = line.Substring(eq + 1).Trim();
+                    if (key == "headerprotectionkey" && Regex.IsMatch(val, @"\A[0-9a-fA-F]{64}\z")) {
+                        var bytes = Enumerable.Range(0, 32).Select(i => Convert.ToByte(val.Substring(i * 2, 2), 16)).ToArray();
+                        val = Convert.ToBase64String(bytes);
+                        line = "HeaderProtectionKey = " + val;
+                    }
                     if (!(inInterface ? InterfaceKeys : PeerKeys).Contains(key)) throw new InvalidDataException("Неподдерживаемый параметр: " + key);
                     if (inInterface && !new[] { "privatekey", "address", "dns", "mtu", "listenport" }.Contains(key)) awg = true;
                     if (key == "privatekey" || key == "publickey" || key == "presharedkey" || key == "headerprotectionkey")
