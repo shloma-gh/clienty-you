@@ -303,6 +303,8 @@ namespace ClientyYou.Windows
         private readonly Dictionary<string, bool> _expandedFolders = new Dictionary<string, bool>();
         private readonly bool _autoConnectArg;
         private bool _forceExit = false;
+        private bool _connectionBusy;
+        private bool _closingAfterStop;
 
         private Border _rootHost;
         private ScrollViewer _contentScroll;
@@ -334,9 +336,9 @@ namespace ClientyYou.Windows
             }
 
             _tray = BuildTrayIcon();
-            _core.StateChanged += () => Dispatcher.Invoke(() => { UpdateTrayState(); RenderCurrentTab(); });
-            _core.TrafficUpdated += () => Dispatcher.Invoke(UpdateTrafficLabels);
-            _core.LogAdded += (entry) => Dispatcher.Invoke(() => { if (_activeTab == 4) RenderCurrentTab(); });
+            _core.StateChanged += () => Dispatcher.BeginInvoke(new Action(() => { UpdateTrayState(); RenderCurrentTab(); }));
+            _core.TrafficUpdated += () => Dispatcher.BeginInvoke(new Action(UpdateTrafficLabels));
+            _core.LogAdded += (entry) => Dispatcher.BeginInvoke(new Action(() => { if (_activeTab == 4) RenderCurrentTab(); }));
 
             _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _uiTimer.Tick += (s, e) => UpdateTrafficLabels();
@@ -346,8 +348,9 @@ namespace ClientyYou.Windows
             RenderBottomBar();
             RenderCurrentTab();
 
-            Closing += (s, e) =>
+            Closing += async (s, e) =>
             {
+                if (_closingAfterStop) return;
                 if (!_forceExit && _state.Settings.MinimizeToTrayOnClose)
                 {
                     e.Cancel = true;
@@ -356,9 +359,15 @@ namespace ClientyYou.Windows
                 }
                 else
                 {
-                    _core.Stop();
+                    e.Cancel = true;
+                    if (_connectionBusy) { ShowBanner("Дождитесь завершения операции с туннелем"); return; }
+                    _connectionBusy = true;
+                    try { await Task.Run(() => _core.Stop()); }
+                    finally { _connectionBusy = false; }
                     _tray.Visible = false;
                     _tray.Dispose();
+                    _closingAfterStop = true;
+                    Close();
                 }
             };
 
@@ -1326,11 +1335,12 @@ namespace ClientyYou.Windows
         }
 
         // ==================== ACTIONS & DIALOGS ====================
-        private void ToggleConnection()
+        private async void ToggleConnection()
         {
+            if (_connectionBusy) return;
             if (_core.IsRunning)
             {
-                _core.Stop();
+                await RunConnectionOperationAsync(null, true);
                 return;
             }
             var node = GetSelectedNode();
@@ -1342,7 +1352,23 @@ namespace ClientyYou.Windows
                 return;
             }
 
-            if (!_core.Start(node, _state.Settings)) ShowBanner(_core.LastError ?? "Ошибка запуска");
+            await RunConnectionOperationAsync(node, false);
+        }
+
+        private async Task RunConnectionOperationAsync(VpnNode node, bool stop)
+        {
+            if (_connectionBusy) return;
+            _connectionBusy = true;
+            ShowBanner(stop ? "Остановка туннеля..." : "Запуск туннеля...");
+            try {
+                var settings = _state.Settings;
+                bool ok = await Task.Run(() => {
+                    if (stop) { _core.Stop(); return _core.LastError == null; }
+                    return _core.Start(node, settings);
+                });
+                if (!ok) ShowBanner(_core.LastError ?? "Ошибка операции с туннелем");
+            } catch (Exception ex) { ShowBanner(ex.Message); }
+            finally { _connectionBusy = false; UpdateTrayState(); RenderCurrentTab(); }
         }
 
         private void RequestAdminElevationForTun()
@@ -1383,14 +1409,15 @@ namespace ClientyYou.Windows
             }
         }
 
-        private void SelectNode(string id)
+        private async void SelectNode(string id)
         {
+            if (_connectionBusy) return;
             _state.SelectedNodeId = id;
             StateStorage.Save(_state);
             if (_core.IsRunning)
             {
                 var node = GetSelectedNode();
-                if (node != null) _core.Start(node, _state.Settings);
+                if (node != null) await RunConnectionOperationAsync(node, false);
             }
             RenderCurrentTab();
         }

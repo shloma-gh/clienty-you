@@ -7,54 +7,101 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
+using System.IO.Compression;
+using System.Threading;
 
 namespace ClientyYou.Windows
 {
     public sealed class AmneziaService
     {
         private const string Name = "ClientyYouAWG";
-        private bool _started;
-        public bool IsRunning {
-            get {
-                if (!_started) return false;
-                try { using (var service = new ServiceController(Name)) return service.Status == ServiceControllerStatus.Running; }
-                catch { return false; }
-            }
+        private volatile bool _started;
+        public bool IsRunning { get { return _started; } }
+        public bool CheckRunning() {
+            if (!_started) return false;
+            try { using (var service = new ServiceController(Name)) return service.Status == ServiceControllerStatus.Running; }
+            catch { return false; }
         }
 
         public void Start(VpnNode node)
         {
             if (!CoreManager.IsAdministrator()) throw new InvalidOperationException("AmneziaWG требует запуска от имени администратора (системный TUN)");
             AmneziaConfigParser.ParseIni(node.WireGuardConfig); // Reject shell hooks before writing any privileged config.
-            var dir = Path.Combine(StateStorage.DataDir, "awg");
-            Directory.CreateDirectory(dir);
+            // LocalSystem must never execute code from Downloads or a user-writable cache.
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.3");
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(true, false);
-            foreach (var sid in new[] { WindowsIdentity.GetCurrent().User, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
+            foreach (var sid in new[] { new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
                 security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            Directory.CreateDirectory(dir, security);
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Каталог службы не должен быть ссылкой");
             Directory.SetAccessControl(dir, security);
-            var configPath = Path.Combine(dir, "ClientyYouAWG.conf");
-            File.WriteAllText(configPath, node.WireGuardConfig, new UTF8Encoding(false));
-            if (!File.Exists(Path.Combine(CoreManager.CoreDir, "tunnel.dll"))) throw new FileNotFoundException("Не найдено встроенное ядро AmneziaWG (tunnel.dll)");
-            var command = "\"" + Process.GetCurrentProcess().MainModule.FileName + "\" --awg-service \"" + configPath + "\" \"" + CoreManager.CoreDir + "\"";
             bool exists;
             using (var service = new ServiceController(Name)) {
-                try { var status = service.Status; exists = true; if (status != ServiceControllerStatus.Stopped) { service.Stop(); service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15)); } }
-                catch (InvalidOperationException) { exists = false; }
+                try {
+                    var status = service.Status; exists = true;
+                    if (status != ServiceControllerStatus.Stopped) { service.Stop(); WaitForState(service, ServiceControllerStatus.Stopped, 20); }
+                } catch (InvalidOperationException) { exists = false; }
             }
+            var configPath = Path.Combine(dir, "ClientyYouAWG.conf");
+            File.WriteAllText(configPath, node.WireGuardConfig, new UTF8Encoding(false));
+            var serviceExe = Path.Combine(dir, "ClientyYouService.exe");
+            var currentExe = Process.GetCurrentProcess().MainModule.FileName;
+            if (!string.Equals(currentExe, serviceExe, StringComparison.OrdinalIgnoreCase))
+                File.Copy(currentExe, serviceExe, true);
+            ExtractServiceResource("tunnel.dll.gz", Path.Combine(dir, "tunnel.dll"));
+            ExtractServiceResource("wintun.dll.gz", Path.Combine(dir, "wintun.dll"));
+            var command = "\"" + serviceExe + "\" --awg-service \"" + configPath + "\" \"" + dir + "\"";
             RunSc((exists ? "config " : "create ") + Name + " binPath= \"" + command.Replace("\"", "\\\"") + "\" start= demand depend= Nsi");
+            // The upstream WFP rules require the service SID in the process token.
+            RunSc("sidtype " + Name + " unrestricted");
             _started = true;
             try {
-                using (var service = new ServiceController(Name)) { service.Start(); service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20)); }
-            } catch { Stop(); throw; }
+                using (var service = new ServiceController(Name)) { service.Start(); WaitForState(service, ServiceControllerStatus.Running, 25); }
+            } catch { try { Stop(); } catch { } throw; }
         }
+
+        private static void ExtractServiceResource(string name, string path)
+        {
+            using (var input = typeof(AmneziaService).Assembly.GetManifestResourceStream(name)) {
+                if (input == null) throw new FileNotFoundException("Нет встроенного компонента " + name);
+                using (var gzip = new GZipStream(input, CompressionMode.Decompress))
+                using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None)) gzip.CopyTo(output);
+            }
+        }
+
+        private static void WaitForState(ServiceController service, ServiceControllerStatus wanted, int seconds)
+        {
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed.TotalSeconds < seconds) {
+                service.Refresh();
+                var status = service.Status;
+                if (status == wanted) return;
+                if (wanted == ServiceControllerStatus.Running && status == ServiceControllerStatus.Stopped) {
+                    SERVICE_STATUS details;
+                    if (QueryServiceStatus(service.ServiceHandle.DangerousGetHandle(), out details))
+                        throw new InvalidOperationException("Служба AmneziaWG завершилась. Код Windows: " + details.Win32ExitCode + ", код службы: " + details.ServiceSpecificExitCode);
+                    throw new InvalidOperationException("Служба AmneziaWG завершилась при запуске");
+                }
+                Thread.Sleep(200);
+            }
+            throw new System.TimeoutException("Истекло время ожидания службы AmneziaWG");
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SERVICE_STATUS {
+            public uint ServiceType, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint;
+        }
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool QueryServiceStatus(IntPtr service, out SERVICE_STATUS status);
 
         public void Stop()
         {
             if (!_started) return;
             using (var service = new ServiceController(Name)) {
                 service.Refresh();
-                if (service.Status != ServiceControllerStatus.Stopped) { service.Stop(); service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20)); }
+                if (service.Status != ServiceControllerStatus.Stopped) { service.Stop(); WaitForState(service, ServiceControllerStatus.Stopped, 20); }
             }
             _started = false;
         }

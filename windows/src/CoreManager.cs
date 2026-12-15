@@ -157,9 +157,11 @@ namespace ClientyYou.Windows
                     Task.Run(async () => {
                         while (!token.IsCancellationRequested) {
                             await Task.Delay(1000, token);
-                            if (!engine.IsRunning) {
+                            if (!engine.CheckRunning()) {
                                 LastError = "Служба AmneziaWG остановлена. Проверьте конфигурацию и журнал событий Windows.";
                                 AppendLog("WARN", "AWG", LastError);
+                                try { engine.Stop(); } catch { }
+                                if (_amnezia == engine) _amnezia = null;
                                 CleanupAfterExit(); break;
                             }
                             try {
@@ -254,6 +256,7 @@ namespace ClientyYou.Windows
 
         public void Stop()
         {
+            LastError = null;
             if (_amnezia != null) {
                 try { _amnezia.Stop(); _amnezia = null; }
                 catch (Exception ex) { LastError = ex.Message; AppendLog("WARN", "AWG", "Не удалось остановить туннель: " + ex.Message); NotifyStateChanged(); return; }
