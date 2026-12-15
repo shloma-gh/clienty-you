@@ -4,7 +4,7 @@
 - Android `libwg-go.so` is extracted at build time from the official [AmneziaWG v3.1.20260814 APK](https://github.com/amnezia-vpn/amneziawg-android/releases/tag/v3.1.20260814), SHA-256 `74f109a948f012e8b90b4055e98bb9bee77bbb8e5d0fe7d5a057dd9698009697`. Native engine source: [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20260814), MIT. Its dependencies and notices are available in that source tree.
 - Windows `tunnel.dll` is built from [amneziawg-windows](https://github.com/amnezia-vpn/amneziawg-windows/tree/e90531d15802cb976773f3b63443bc281f738ca3), MIT; see the upstream README for the full license. It uses AmneziaWG-Go v3.1.20260814.
 - Windows also bundles [sing-box 1.14.8](https://github.com/SagerNet/sing-box/tree/v1.14.8) (GPL-3.0) and [Wintun 0.14.1](https://www.wintun.net/) (license included in the official archive). Their source and license notices are available at these links. Downloads are checksum-pinned in `windows/build.ps1`.
-- The pre-existing Android Xray integration uses [AndroidLibXrayLite v26.12.2](https://github.com/2dust/AndroidLibXrayLite/releases/tag/v26.12.2).
+- Android uses [AndroidLibXrayLite v26.12.11](https://github.com/2dust/AndroidLibXrayLite/releases/tag/v26.12.11), checksum-pinned in Gradle.
 
 ## MIT notice for the AmneziaWG Windows library
 

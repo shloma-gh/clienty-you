@@ -22,7 +22,7 @@ VPN client for Android and Windows. Android uses Kotlin, Jetpack Compose (Materi
 ## Build Instructions
 
 1. Open in Android Studio or build via Gradle (JDK 17, Android SDK 35).
-2. Download `libv2ray.aar` from [2dust/AndroidLibXrayLite Releases](https://github.com/2dust/AndroidLibXrayLite/releases) into `app/libs/libv2ray.aar` (or run `./gradlew assembleDebug`, which downloads it automatically if missing).
+2. Gradle downloads the checksum-pinned [AndroidLibXrayLite v26.12.11](https://github.com/2dust/AndroidLibXrayLite/releases/tag/v26.12.11) AAR when needed.
 3. Build release or debug APK:
    ```bash
    ./gradlew assembleDebug

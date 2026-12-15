@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 object VpnRuntimeStore {
     private val logIdSeq = AtomicLong(1L)
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val timeFormat get() = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
     private val _telemetry = MutableStateFlow(TunnelTelemetry())
     val telemetry: StateFlow<TunnelTelemetry> = _telemetry.asStateFlow()

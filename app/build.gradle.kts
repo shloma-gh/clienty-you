@@ -25,8 +25,8 @@ android {
         applicationId = "app.clienty.vpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -97,12 +97,26 @@ val ensureCoreLib = tasks.register("ensureCoreLib") {
     val aarFile = layout.projectDirectory.file("libs/libv2ray.aar").asFile
     outputs.file(aarFile)
     doLast {
-        if (!aarFile.exists() || aarFile.length() == 0L) {
-            aarFile.parentFile.mkdirs()
-            val url = URI("https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.2/libv2ray.aar").toURL()
-            url.openStream().use { input ->
-                aarFile.outputStream().use { output -> input.copyTo(output) }
+        val expected = "228e169a49c44a7f49474c8eff900201c035f2e1abe16088dfeeaee491544d20"
+        fun checksum(file: File) = file.inputStream().use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
             }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+        if (!aarFile.exists() || checksum(aarFile) != expected) {
+            aarFile.parentFile.mkdirs()
+            val url = URI("https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.11/libv2ray.aar").toURL()
+            val temporary = File(aarFile.parentFile, "libv2ray.aar.tmp")
+            url.openStream().use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(checksum(temporary) == expected) { "Xray AAR checksum mismatch" }
+            check(temporary.renameTo(aarFile) || run { temporary.copyTo(aarFile, overwrite = true); temporary.delete() })
         }
     }
 }

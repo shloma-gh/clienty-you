@@ -50,8 +50,10 @@ import kotlin.math.max
 class ClientyVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val commandMutex = Mutex()
     private var telemetryJob: Job? = null
+    private var probeJob: Job? = null
+    @Volatile private var destroyed = false
+    private var coreEnvironmentReady = false
     private var tunInterface: ParcelFileDescriptor? = null
     private var coreController: CoreController? = null
     private var amneziaTunnel: AmneziaTunnel? = null
@@ -75,7 +77,6 @@ class ClientyVpnService : VpnService() {
         super.onCreate()
         repository = ClientyRepository(applicationContext)
         ensureNotificationChannel()
-        initXrayCoreEnv()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -83,17 +84,20 @@ class ClientyVpnService : VpnService() {
             ACTION_STOP -> {
                 serviceScope.launch {
                     commandMutex.withLock {
+                        if (destroyed) return@withLock
                         repository.setWantActive(false)
                         stopTunnel(stopService = true)
                     }
                 }
             }
             ACTION_RECONNECT -> {
+                promoteForeground("Переподключение...", null)
                 serviceScope.launch {
                     commandMutex.withLock {
+                        if (destroyed) return@withLock
                         VpnRuntimeStore.appendLog(LogLevel.INFO, "NET", "Запрос переподключения туннеля")
                         stopTunnel(stopService = false)
-                        startTunnelFromRepo()
+                        startSafely()
                     }
                 }
             }
@@ -101,8 +105,9 @@ class ClientyVpnService : VpnService() {
                 promoteForeground("Подключение...", null)
                 serviceScope.launch {
                     commandMutex.withLock {
+                        if (destroyed) return@withLock
                         repository.setWantActive(true)
-                        startTunnelFromRepo()
+                        startSafely()
                     }
                 }
             }
@@ -122,13 +127,20 @@ class ClientyVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        releaseResources()
-        serviceScope.cancel()
+        destroyed = true
+        // Native shutdown may wait for network probes. Never block Android's main thread.
+        cleanupScope.launch {
+            try {
+                commandMutex.withLock { releaseResources() }
+            } finally {
+                serviceScope.cancel()
+            }
+        }
         super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (coreController?.isRunning == true || amneziaTunnel?.isRunning == true) {
+        if (activeNode != null) {
             VpnRuntimeStore.appendLog(
                 LogLevel.INFO,
                 "BG",
@@ -141,20 +153,40 @@ class ClientyVpnService : VpnService() {
     private fun initXrayCoreEnv() {
         runCatching {
             val assetDir = filesDir.absolutePath
+            val marker = File(filesDir, "xray-assets-26.12.11.ready")
             listOf("geoip.dat", "geosite.dat").forEach { fileName ->
                 val target = File(filesDir, fileName)
-                if (!target.exists() || target.length() == 0L) {
-                    runCatching {
+                if (!marker.exists() || !target.exists() || target.length() == 0L) {
+                    val temporary = File(filesDir, "$fileName.tmp")
+                    try {
                         assets.open(fileName).use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
+                            temporary.outputStream().use { output -> input.copyTo(output) }
                         }
+                        check(temporary.renameTo(target)) { "Не удалось обновить $fileName" }
+                    } finally {
+                        temporary.delete()
                     }
                 }
             }
+            marker.createNewFile()
             Libv2ray.initCoreEnv(assetDir, "")
             VpnRuntimeStore.appendLog(LogLevel.INFO, "XRAY", Libv2ray.checkVersionX())
         }.onFailure { err ->
             VpnRuntimeStore.appendLog(LogLevel.WARN, "XRAY", "Ошибка initCoreEnv: ${err.localizedMessage}")
+        }.getOrThrow()
+    }
+
+    private suspend fun startSafely() {
+        try {
+            startTunnelFromRepo()
+        } catch (err: Exception) {
+            VpnRuntimeStore.appendLog(LogLevel.WARN, "CORE", "Ошибка запуска: ${err.localizedMessage}")
+            stopTunnel(stopService = true)
+            VpnRuntimeStore.setState(ConnectionState.ERROR, err.localizedMessage ?: "Ошибка запуска туннеля")
+        } catch (err: LinkageError) {
+            VpnRuntimeStore.appendLog(LogLevel.WARN, "CORE", "Ошибка загрузки ядра: ${err.message}")
+            stopTunnel(stopService = true)
+            VpnRuntimeStore.setState(ConnectionState.ERROR, "Не удалось загрузить нативное ядро")
         }
     }
 
@@ -231,6 +263,10 @@ class ClientyVpnService : VpnService() {
                 VpnRuntimeStore.appendLog(LogLevel.WARN, "AWG", err.localizedMessage ?: "Ошибка запуска")
             }
             return
+        }
+        if (!coreEnvironmentReady) {
+            initXrayCoreEnv()
+            coreEnvironmentReady = true
         }
         val compiledConfig = CoreConfigCompiler.compile(node, settings)
         VpnRuntimeStore.appendLog(
@@ -317,7 +353,7 @@ class ClientyVpnService : VpnService() {
         startTelemetryLoop(node, settings, controller)
 
         // Real URL-test through the running Xray tunnel
-        serviceScope.launch {
+        probeJob = serviceScope.launch {
             val delayMs = runCatching {
                 controller.measureDelay("https://www.gstatic.com/generate_204").toInt()
             }.getOrNull()
@@ -474,7 +510,13 @@ class ClientyVpnService : VpnService() {
     private fun releaseResources() {
         telemetryJob?.cancel()
         telemetryJob = null
-        amneziaTunnel?.stop()
+        probeJob?.cancel()
+        probeJob = null
+        runCatching { tunInterface?.close() }
+        tunInterface = null
+        runCatching { amneziaTunnel?.stop() }.onFailure {
+            VpnRuntimeStore.appendLog(LogLevel.WARN, "AWG", "Ошибка остановки: ${it.localizedMessage}")
+        }
         amneziaTunnel = null
 
         coreController?.let { controller ->
@@ -486,8 +528,7 @@ class ClientyVpnService : VpnService() {
         }
         coreController = null
 
-        runCatching { tunInterface?.close() }
-        tunInterface = null
+        activeNode = null
 
         networkCallback?.let { cb ->
             val cm = getSystemService(ConnectivityManager::class.java)
@@ -631,6 +672,8 @@ class ClientyVpnService : VpnService() {
     }
 
     companion object {
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val commandMutex = Mutex()
         const val CHANNEL_ID = "clienty_tunnel_channel"
         const val NOTIFICATION_ID = 4107
         const val ACTION_START = "app.clienty.vpn.action.START"
