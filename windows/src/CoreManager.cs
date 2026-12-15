@@ -36,13 +36,14 @@ namespace ClientyYou.Windows
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
         private Process _process;
+        private AmneziaService _amnezia;
         private CancellationTokenSource _trafficCts;
         private bool _proxyApplied;
         private int _prevProxyEnable;
         private string _prevProxyServer;
         private string _prevProxyOverride;
 
-        public bool IsRunning { get { return _process != null && !_process.HasExited; } }
+        public bool IsRunning { get { return (_amnezia != null && _amnezia.IsRunning) || (_process != null && !_process.HasExited); } }
         public DateTime? ConnectedSince { get; private set; }
         public long RxTotalBytes { get; private set; }
         public long TxTotalBytes { get; private set; }
@@ -90,15 +91,16 @@ namespace ClientyYou.Windows
             {
                 var exeDir = AppDomain.CurrentDomain.BaseDirectory;
                 var adjacent = Path.Combine(exeDir, "core");
-                if (File.Exists(Path.Combine(adjacent, "sing-box.exe"))) return adjacent;
+                if (File.Exists(Path.Combine(adjacent, "sing-box.exe")) && File.Exists(Path.Combine(adjacent, "tunnel.dll")) && File.Exists(Path.Combine(adjacent, "wintun.dll"))) return adjacent;
 
                 var extracted = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "ClientyYou", "core-1.14.8"
+                    "ClientyYou", "core-1.14.8-awg-1.2.0"
                 );
                 Directory.CreateDirectory(extracted);
                 ExtractEmbeddedGzip("sing-box.exe.gz", Path.Combine(extracted, "sing-box.exe"));
                 ExtractEmbeddedGzip("wintun.dll.gz", Path.Combine(extracted, "wintun.dll"));
+                ExtractEmbeddedGzip("tunnel.dll.gz", Path.Combine(extracted, "tunnel.dll"));
                 return extracted;
             }
         }
@@ -136,11 +138,47 @@ namespace ClientyYou.Windows
         public bool Start(VpnNode node, WinSettings settings)
         {
             Stop();
+            if (IsRunning) { LastError = "Не удалось остановить предыдущий туннель"; return false; }
             LastError = null;
             RxTotalBytes = 0;
             TxTotalBytes = 0;
             RxPerSec = 0;
             TxPerSec = 0;
+
+            if (node.Protocol == ProtocolType.AmneziaWG || !string.IsNullOrWhiteSpace(node.WireGuardConfig)) {
+                try {
+                    _amnezia = new AmneziaService();
+                    _amnezia.Start(node);
+                    ConnectedSince = DateTime.Now;
+                    AppendLog("INFO", "AWG", "Ядро AmneziaWG запущено: системный TUN, DNS и AllowedIPs из профиля");
+                    var engine = _amnezia;
+                    _trafficCts = new CancellationTokenSource();
+                    var token = _trafficCts.Token;
+                    Task.Run(async () => {
+                        while (!token.IsCancellationRequested) {
+                            await Task.Delay(1000, token);
+                            if (!engine.IsRunning) {
+                                LastError = "Служба AmneziaWG остановлена. Проверьте конфигурацию и журнал событий Windows.";
+                                AppendLog("WARN", "AWG", LastError);
+                                CleanupAfterExit(); break;
+                            }
+                            try {
+                                var totals = engine.Totals();
+                                RxPerSec = Math.Max(0, totals[0] - RxTotalBytes); TxPerSec = Math.Max(0, totals[1] - TxTotalBytes);
+                                RxTotalBytes = totals[0]; TxTotalBytes = totals[1];
+                                var updated = TrafficUpdated; if (updated != null) updated();
+                            } catch (Exception ex) { AppendLog("DEBUG", "AWG", ex.Message); }
+                        }
+                    }, token);
+                    NotifyStateChanged();
+                    return true;
+                } catch (Exception ex) {
+                    LastError = ex.Message;
+                    AppendLog("WARN", "AWG", ex.Message);
+                    if (_amnezia != null) { try { _amnezia.Stop(); } catch { } _amnezia = null; }
+                    NotifyStateChanged(); return false;
+                }
+            }
 
             var sbExe = Path.Combine(CoreDir, "sing-box.exe");
             if (!File.Exists(sbExe))
@@ -216,6 +254,10 @@ namespace ClientyYou.Windows
 
         public void Stop()
         {
+            if (_amnezia != null) {
+                try { _amnezia.Stop(); _amnezia = null; }
+                catch (Exception ex) { LastError = ex.Message; AppendLog("WARN", "AWG", "Не удалось остановить туннель: " + ex.Message); NotifyStateChanged(); return; }
+            }
             if (_trafficCts != null)
             {
                 _trafficCts.Cancel();

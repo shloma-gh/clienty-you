@@ -1,5 +1,7 @@
 import java.net.URI
 import java.util.Properties
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -23,8 +25,8 @@ android {
         applicationId = "app.clienty.vpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -77,6 +79,7 @@ android {
         compose = true
         buildConfig = true
     }
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/awg-jni"))
 
     lint {
         checkReleaseBuilds = false
@@ -108,7 +111,38 @@ tasks.named("preBuild").configure {
     dependsOn(ensureCoreLib)
 }
 
+// Reuse the official, checksum-pinned Android native engine. Java config/JNI sources
+// are vendored with their license and upstream revision in THIRD_PARTY_NOTICES.md.
+val ensureAmneziaCore = tasks.register("ensureAmneziaCore") {
+    val target = layout.buildDirectory.dir("generated/awg-jni")
+    outputs.dir(target)
+    doLast {
+        val apk = layout.buildDirectory.file("downloads/amneziawg-3.1.apk").get().asFile
+        apk.parentFile.mkdirs()
+        if (!apk.exists()) {
+            URI("https://github.com/amnezia-vpn/amneziawg-android/releases/download/v3.1.20260814/AmneziaWG-3.1.202060814.apk")
+                .toURL().openStream().use { input -> apk.outputStream().use { input.copyTo(it) } }
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(apk.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        check(digest == "74f109a948f012e8b90b4055e98bb9bee77bbb8e5d0fe7d5a057dd9698009697") { "AmneziaWG APK checksum mismatch" }
+        ZipFile(apk).use { zip ->
+            listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86").forEach { abi ->
+                zip.getEntry("lib/$abi/libwg-go.so")?.let { entry ->
+                    val out = target.get().file("$abi/libwg-go.so").asFile
+                    out.parentFile.mkdirs()
+                    zip.getInputStream(entry).use { input -> out.outputStream().use { input.copyTo(it) } }
+                }
+            }
+        }
+        check(target.get().file("arm64-v8a/libwg-go.so").asFile.exists())
+    }
+}
+tasks.named("preBuild").configure { dependsOn(ensureAmneziaCore) }
+
 dependencies {
+    compileOnly("com.google.code.findbugs:jsr305:3.0.2")
+    testImplementation("junit:junit:4.13.2")
     implementation(files("libs/libv2ray.aar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

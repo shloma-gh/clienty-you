@@ -1095,6 +1095,7 @@ namespace ClientyYou.Windows
             var stack = new StackPanel();
             if (_settingsCat == "root")
             {
+                stack.Children.Add(CategoryCard(ClientyIconsWin.Clipboard, "ID устройства (HWID)", "Передаётся серверу подписки для учёта лимита устройств. Нажмите, чтобы скопировать.", () => { Clipboard.SetText(DeviceIdentity.Hwid); ShowBanner("HWID скопирован"); }));
                 stack.Children.Add(new TextBlock { Text = "Настройки", FontSize = 30, FontWeight = FontWeights.Bold, Foreground = Brush(_pal.Ink), Margin = new Thickness(0, 0, 0, 16) });
                 stack.Children.Add(CategoryCard(ClientyIconsWin.TunnelSwitch, "Фон и туннель", WinPalette.TunnelModeRu(_state.Settings.TunnelMode) + (_state.Settings.MinimizeToTrayOnClose ? " · Трей" : ""), () => { _settingsCat = "tunnel"; RenderCurrentTab(); }));
                 stack.Children.Add(CategoryCard(ClientyIconsWin.Nodes, "Сеть и пакеты", string.Format("MTU {0} · Mux {1}", _state.Settings.Mtu, _state.Settings.MuxEnabled ? "вкл." : "выкл."), () => { _settingsCat = "net"; RenderCurrentTab(); }));
@@ -1317,7 +1318,7 @@ namespace ClientyYou.Windows
             var node = GetSelectedNode();
             if (node == null) { ShowBanner("Сначала добавьте профиль во вкладке «Узлы»"); return; }
 
-            if (_state.Settings.TunnelMode == WinTunnelMode.TunWintun && !CoreManager.IsAdministrator())
+            if ((_state.Settings.TunnelMode == WinTunnelMode.TunWintun || node.Protocol == ProtocolType.AmneziaWG || !string.IsNullOrWhiteSpace(node.WireGuardConfig)) && !CoreManager.IsAdministrator())
             {
                 RequestAdminElevationForTun();
                 return;
@@ -1421,11 +1422,23 @@ namespace ClientyYou.Windows
 
         private void OpenImportDialog()
         {
-            var win = new Window { Title = "Импорт профилей", Width = 420, Height = 360, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this, Background = Brush(_pal.Bg) };
+            var win = new Window { Title = "Импорт профилей", Width = 420, Height = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this, Background = Brush(_pal.Bg) };
             var sp = new StackPanel { Margin = new Thickness(20) };
             sp.Children.Add(new TextBlock { Text = "Вставьте ссылки (vless://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, WireGuard INI, Base64 или URL подписки):", TextWrapping = TextWrapping.Wrap, Foreground = Brush(_pal.InkMuted), Margin = new Thickness(0, 0, 0, 10) });
             var tb = new TextBox { AcceptsReturn = true, Height = 175, Text = System.Windows.Clipboard.ContainsText() ? System.Windows.Clipboard.GetText() : "", VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             sp.Children.Add(tb);
+            sp.Children.Add(ActionBtn("Открыть файл .conf / .vpn / .json", false, () => {
+                var picker = new Microsoft.Win32.OpenFileDialog { Filter = "VPN profiles|*.conf;*.vpn;*.json;*.txt|All files|*.*" };
+                if (picker.ShowDialog(win) == true) {
+                    try {
+                        if (new System.IO.FileInfo(picker.FileName).Length > 2 * 1024 * 1024) throw new InvalidOperationException("Файл слишком большой (максимум 2 МБ)");
+                        var bytes = System.IO.File.ReadAllBytes(picker.FileName);
+                        tb.Text = bytes.Length > 6 && (bytes[4] & 15) == 8 && bytes[0] == 0
+                            ? "vpn://" + Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
+                            : System.Text.Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+                    } catch (Exception ex) { ShowBanner(ex.Message); }
+                }
+            }));
             var btn = ActionBtn("Импорт", true, async () =>
             {
                 var txt = tb.Text.Trim();
@@ -1571,6 +1584,22 @@ namespace ClientyYou.Windows
 
         private void OpenNodeEditor(VpnNode draft)
         {
+            if (!string.IsNullOrWhiteSpace(draft.WireGuardConfig)) {
+                var editor = new Window { Title = "Профиль Amnezia / WireGuard", Width = 540, Height = 500, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                var panel = new StackPanel { Margin = new Thickness(16) };
+                var title = new TextBox { Text = draft.Name, Margin = new Thickness(0, 0, 0, 8) };
+                var text = new TextBox { Text = draft.WireGuardConfig, AcceptsReturn = true, Height = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+                panel.Children.Add(title); panel.Children.Add(text);
+                panel.Children.Add(ActionBtn("Сохранить", true, () => {
+                    var parsed = AmneziaConfigParser.Parse(text.Text).SingleOrDefault();
+                    if (parsed == null) { ShowBanner("Некорректный конфиг AmneziaWG / WireGuard"); return; }
+                    parsed.Id = draft.Id; parsed.Name = string.IsNullOrWhiteSpace(title.Text) ? parsed.Name : title.Text;
+                    parsed.SubscriptionId = draft.SubscriptionId; parsed.SubscriptionName = draft.SubscriptionName; parsed.IsPinned = draft.IsPinned;
+                    _state.Nodes.RemoveAll(n => n.Id == draft.Id); _state.Nodes.Insert(0, parsed);
+                    StateStorage.Save(_state); editor.Close(); RenderCurrentTab();
+                }));
+                editor.Content = panel; editor.ShowDialog(); return;
+            }
             var win = new Window { Title = "Редактор профиля", Width = 420, Height = 520, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this, Background = Brush(_pal.Bg) };
             var sp = new StackPanel { Margin = new Thickness(20) };
             var protoBox = new ComboBox { ItemsSource = Enum.GetValues(typeof(ProtocolType)), SelectedItem = draft.Protocol, Margin = new Thickness(0, 2, 0, 8) };

@@ -38,6 +38,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
@@ -48,9 +50,11 @@ import kotlin.math.max
 class ClientyVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val commandMutex = Mutex()
     private var telemetryJob: Job? = null
     private var tunInterface: ParcelFileDescriptor? = null
     private var coreController: CoreController? = null
+    private var amneziaTunnel: AmneziaTunnel? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var repository: ClientyRepository
@@ -78,22 +82,28 @@ class ClientyVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 serviceScope.launch {
-                    repository.setWantActive(false)
-                    stopTunnel(stopService = true)
+                    commandMutex.withLock {
+                        repository.setWantActive(false)
+                        stopTunnel(stopService = true)
+                    }
                 }
             }
             ACTION_RECONNECT -> {
                 serviceScope.launch {
-                    VpnRuntimeStore.appendLog(LogLevel.INFO, "NET", "Запрос переподключения туннеля")
-                    stopTunnel(stopService = false)
-                    startTunnelFromRepo()
+                    commandMutex.withLock {
+                        VpnRuntimeStore.appendLog(LogLevel.INFO, "NET", "Запрос переподключения туннеля")
+                        stopTunnel(stopService = false)
+                        startTunnelFromRepo()
+                    }
                 }
             }
             ACTION_START, null -> {
                 promoteForeground("Подключение...", null)
                 serviceScope.launch {
-                    repository.setWantActive(true)
-                    startTunnelFromRepo()
+                    commandMutex.withLock {
+                        repository.setWantActive(true)
+                        startTunnelFromRepo()
+                    }
                 }
             }
         }
@@ -103,8 +113,10 @@ class ClientyVpnService : VpnService() {
     override fun onRevoke() {
         VpnRuntimeStore.appendLog(LogLevel.WARN, "VPN", "Системное разрешение VPN отозвано")
         serviceScope.launch {
-            repository.setWantActive(false)
-            stopTunnel(stopService = true)
+            commandMutex.withLock {
+                repository.setWantActive(false)
+                stopTunnel(stopService = true)
+            }
         }
         super.onRevoke()
     }
@@ -116,7 +128,7 @@ class ClientyVpnService : VpnService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (coreController?.isRunning == true) {
+        if (coreController?.isRunning == true || amneziaTunnel?.isRunning == true) {
             VpnRuntimeStore.appendLog(
                 LogLevel.INFO,
                 "BG",
@@ -147,6 +159,7 @@ class ClientyVpnService : VpnService() {
     }
 
     private suspend fun startTunnelFromRepo() {
+        releaseResources()
         val node = repository.getSelectedNodeSnapshot()
         val settings = repository.getSettingsSnapshot()
         if (node == null) {
@@ -156,7 +169,8 @@ class ClientyVpnService : VpnService() {
             return
         }
 
-        if (!CoreConfigCompiler.isSupportedByXrayCore(node.protocol)) {
+        val useAmnezia = node.protocol == app.clienty.vpn.data.model.ProtocolType.AMNEZIAWG || node.wireGuardConfig.isNotBlank() || node.awgJunkCount > 0
+        if (!useAmnezia && !CoreConfigCompiler.isSupportedByXrayCore(node.protocol)) {
             val msg = "Протокол ${node.protocol.label} пока не поддерживается встроенным ядром Xray"
             VpnRuntimeStore.setState(ConnectionState.ERROR, msg)
             VpnRuntimeStore.appendLog(LogLevel.WARN, "CORE", msg)
@@ -183,6 +197,41 @@ class ClientyVpnService : VpnService() {
         promoteForeground("Подключение: ${node.name}", node)
         requestTileUpdate()
 
+        if (useAmnezia) {
+            try {
+                val engine = AmneziaTunnel(this)
+                amneziaTunnel = engine
+                acquireWakeLockIfNeeded(settings)
+                registerNetworkCallbackIfNeeded(settings)
+                engine.start(node, settings)
+                VpnRuntimeStore.setState(ConnectionState.CONNECTED)
+                VpnRuntimeStore.updateTelemetry { it.copy(
+                    state = ConnectionState.CONNECTED, connectedSinceEpochMs = System.currentTimeMillis(),
+                    tunAddress = "AmneziaWG TUN", effectiveDns = "DNS / AllowedIPs из профиля", lastError = null
+                ) }
+                promoteForeground("Подключено: ${node.name}", node)
+                VpnRuntimeStore.appendLog(LogLevel.INFO, "AWG", "Ядро AmneziaWG запущено; маршруты и DNS из профиля")
+                requestTileUpdate()
+                telemetryJob = serviceScope.launch {
+                    var previous = 0L to 0L
+                    while (isActive && engine.isRunning) {
+                        delay(1000)
+                        val totals = engine.totals()
+                        VpnRuntimeStore.updateTelemetry { it.copy(
+                            rxBytesTotal = totals.first, txBytesTotal = totals.second,
+                            rxBytesPerSec = (totals.first - previous.first).coerceAtLeast(0),
+                            txBytesPerSec = (totals.second - previous.second).coerceAtLeast(0)
+                        ) }
+                        previous = totals
+                    }
+                }
+            } catch (err: Exception) {
+                stopTunnel(stopService = true)
+                VpnRuntimeStore.setState(ConnectionState.ERROR, err.localizedMessage ?: "Ошибка AmneziaWG")
+                VpnRuntimeStore.appendLog(LogLevel.WARN, "AWG", err.localizedMessage ?: "Ошибка запуска")
+            }
+            return
+        }
         val compiledConfig = CoreConfigCompiler.compile(node, settings)
         VpnRuntimeStore.appendLog(
             LogLevel.INFO,
@@ -425,6 +474,8 @@ class ClientyVpnService : VpnService() {
     private fun releaseResources() {
         telemetryJob?.cancel()
         telemetryJob = null
+        amneziaTunnel?.stop()
+        amneziaTunnel = null
 
         coreController?.let { controller ->
             runCatching {

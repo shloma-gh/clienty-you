@@ -7,4 +7,5 @@
 }
 -keep class libv2ray.** { *; }
 -keep class go.** { *; }
+-keep class org.amnezia.awg.GoBackend { *; }
 -dontwarn kotlinx.serialization.**

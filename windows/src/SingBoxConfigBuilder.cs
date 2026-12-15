@@ -11,6 +11,8 @@ namespace ClientyYou.Windows
 
         public static string BuildJson(VpnNode node, WinSettings settings)
         {
+            if (!string.IsNullOrWhiteSpace(node.WireGuardConfig)) return node.WireGuardConfig;
+            if (node.Protocol == ProtocolType.AmneziaWG) throw new InvalidOperationException("Для AmneziaWG импортируйте полный .conf или vpn:// профиль");
             var root = new Dictionary<string, object>
             {
                 { "log", new Dictionary<string, object> { { "level", "info" }, { "timestamp", true } } },

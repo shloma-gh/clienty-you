@@ -19,16 +19,24 @@ object UriConfigParser {
     fun parseBatch(rawInput: String): List<VpnNode> {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("vpn://", true) || trimmed.startsWith("{") || trimmed.startsWith("[Interface]", true)) {
+            return AmneziaConfigParser.parse(trimmed)
+        }
 
         // Try WireGuard INI block first if it contains [Interface]
         if (trimmed.contains("[Interface]", ignoreCase = true) &&
             trimmed.contains("[Peer]", ignoreCase = true)
         ) {
-            return listOfNotNull(parseWireGuardIni(trimmed))
+            return AmneziaConfigParser.parse(trimmed)
         }
 
         val candidates = if (!trimmed.contains("://")) {
-            decodeBase64Safe(trimmed)?.lines().orEmpty()
+            val amnezia = AmneziaConfigParser.parse(trimmed)
+            if (amnezia.isNotEmpty()) return amnezia
+            val decoded = decodeBase64Safe(trimmed).orEmpty()
+            if (decoded.contains("[Interface]", true) || decoded.trimStart().startsWith("{") || decoded.startsWith("vpn://", true))
+                return AmneziaConfigParser.parse(decoded)
+            decoded.lines()
         } else {
             trimmed.lines()
         }
@@ -43,6 +51,7 @@ object UriConfigParser {
         val raw = uriString.trim()
         return runCatching {
             when {
+                raw.startsWith("vpn://", ignoreCase = true) -> AmneziaConfigParser.parse(raw).firstOrNull()
                 raw.startsWith("vless://", ignoreCase = true) -> parseVlessOrTrojan(raw, ProtocolType.VLESS)
                 raw.startsWith("xhttp://", ignoreCase = true) -> parseXhttp(raw)
                 raw.startsWith("mkcp://", ignoreCase = true) -> parseMkcp(raw)
@@ -356,57 +365,6 @@ object UriConfigParser {
         )
     }
 
-    private fun parseWireGuardIni(ini: String): VpnNode? {
-        var privateKey = ""
-        var publicKey = ""
-        var psk = ""
-        var endpoint = ""
-        var allowedIps = "0.0.0.0/0, ::/0"
-        var mtu: Int? = null
-        var keepalive = 25
-        var jc = 0
-
-        ini.lines().forEach { rawLine ->
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) return@forEach
-            val key = line.substringBefore("=").trim().lowercase()
-            val value = line.substringAfter("=", "").trim()
-            when (key) {
-                "privatekey" -> privateKey = value
-                "publickey" -> publicKey = value
-                "presharedkey" -> psk = value
-                "endpoint" -> endpoint = value
-                "allowedips" -> allowedIps = value
-                "mtu" -> mtu = value.toIntOrNull()
-                "persistentkeepalive" -> keepalive = value.toIntOrNull() ?: 25
-                "jc" -> jc = value.toIntOrNull() ?: 0
-            }
-        }
-
-        if (endpoint.isBlank()) return null
-        val host = endpoint.substringBeforeLast(":")
-        val port = endpoint.substringAfterLast(":").toIntOrNull() ?: 51820
-
-        return VpnNode(
-            name = "WireGuard · $host",
-            countryCode = inferCountryCode("", host),
-            city = host.take(18),
-            host = host,
-            port = port,
-            protocol = ProtocolType.WIREGUARD,
-            transport = TransportType.UDP,
-            security = SecurityLayer.WG_NOISE,
-            credential = privateKey,
-            publicKey = publicKey,
-            presharedKey = psk,
-            allowedIps = allowedIps,
-            mtuOverride = mtu,
-            keepaliveSec = keepalive,
-            awgJunkCount = jc,
-            subscriptionName = "WireGuard INI"
-        )
-    }
-
     private fun parseSimpleAuthUri(raw: String, protocol: ProtocolType): VpnNode? {
         val uri = URI(raw)
         val host = uri.host ?: return null
@@ -432,6 +390,7 @@ object UriConfigParser {
     }
 
     fun exportToUri(node: VpnNode): String {
+        if (node.wireGuardConfig.isNotBlank()) return node.wireGuardConfig
         val title = java.net.URLEncoder.encode(node.name, "UTF-8").replace("+", "%20")
         return when (node.protocol) {
             ProtocolType.VLESS, ProtocolType.TROJAN -> {

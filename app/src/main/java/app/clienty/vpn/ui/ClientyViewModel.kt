@@ -253,7 +253,7 @@ class ClientyViewModel(application: Application) : AndroidViewModel(application)
         if (cleanUrl.isBlank()) return
         viewModelScope.launch {
             _isRefreshingSubscriptions.value = true
-            val result = SubscriptionFetcher.fetch(cleanUrl)
+            val result = SubscriptionFetcher.fetch(cleanUrl, getApplication())
             if (result.error != null) {
                 VpnRuntimeStore.appendLog(LogLevel.WARN, "SUB", "Ошибка подписки: ${result.error}")
                 _bannerMessage.value = result.error
@@ -310,7 +310,7 @@ class ClientyViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun refreshSubscriptionInternal(sub: VpnSubscription, silent: Boolean) {
-        val result = SubscriptionFetcher.fetch(sub.url)
+        val result = SubscriptionFetcher.fetch(sub.url, getApplication())
         if (result.error != null) {
             repository.upsertSubscription(sub.copy(lastError = result.error))
             VpnRuntimeStore.appendLog(LogLevel.WARN, "SUB", "${sub.name}: ${result.error}")
@@ -355,6 +355,7 @@ class ClientyViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun compileNodeConfig(node: VpnNode): String {
+        if (node.wireGuardConfig.isNotBlank()) return node.wireGuardConfig
         return CoreConfigCompiler.compile(node, settings.value)
     }
 

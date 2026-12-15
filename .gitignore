@@ -15,3 +15,9 @@ keystore.properties
 app/libs/*.aar
 .DS_Store
 Thumbs.db
+*.exe
+*.dll
+*.zip
+*.gz
+windows/build/
+ClientyYouData/

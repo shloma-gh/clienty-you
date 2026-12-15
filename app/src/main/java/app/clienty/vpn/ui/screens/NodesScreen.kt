@@ -2,6 +2,9 @@ package app.clienty.vpn.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import app.clienty.vpn.data.parser.AmneziaConfigParser
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -792,6 +795,29 @@ private fun ImportUriDialog(
     var input by remember { mutableStateOf(initialClipboard) }
     var subName by remember { mutableStateOf("") }
     var subUrl by remember { mutableStateOf(if (looksLikeUrl) trimmedClip else "") }
+    val context = LocalContext.current
+    var fileError by remember { mutableStateOf<String?>(null) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)!!.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        require(out.size() + n <= 2 * 1024 * 1024) { "Файл слишком большой (максимум 2 МБ)" }
+                        out.write(buf, 0, n)
+                    }
+                    val bytes = out.toByteArray()
+                    if (bytes.size > 6 && (bytes[4].toInt() and 15) == 8 && bytes[0] == 0.toByte())
+                        "vpn://" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+                    else out.toString("UTF-8").removePrefix("\uFEFF")
+                }
+            }.onSuccess { input = it; mode = 0; fileError = null }
+                .onFailure { fileError = it.localizedMessage ?: "Не удалось прочитать файл" }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -822,8 +848,10 @@ private fun ImportUriDialog(
                 }
 
                 if (mode == 0) {
+                    TextButton(onClick = { filePicker.launch(arrayOf("*/*")) }) { Text("Открыть файл .conf / .vpn / .json") }
+                    fileError?.let { Text(it, color = colorScheme.error) }
                     Text(
-                        text = "vless://, xhttp://, mkcp://, vmess://, trojan://, ss://, ss2022://, hy2://, hy2s://, wg://, warp://, masque://, WireGuard INI или Base64.",
+                        text = "Amnezia vpn://, AmneziaWG / WireGuard .conf, VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, WARP или Base64.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )
@@ -1054,6 +1082,27 @@ private fun NodeEditorDialog(
     onDismiss: () -> Unit,
     onSave: (VpnNode) -> Unit
 ) {
+    if (initial.wireGuardConfig.isNotBlank()) {
+        var text by remember { mutableStateOf(initial.wireGuardConfig) }
+        var title by remember { mutableStateOf(initial.name) }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(onDismissRequest = onDismiss,
+            title = { Text("Профиль Amnezia / WireGuard") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Название") })
+                OutlinedTextField(value = text, onValueChange = { text = it }, minLines = 6, maxLines = 14)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } },
+            confirmButton = { TextButton(onClick = {
+                val parsed = AmneziaConfigParser.parse(text).singleOrNull()
+                if (parsed == null) error = "Некорректный конфиг AmneziaWG / WireGuard"
+                else onSave(parsed.copy(id = initial.id, name = title.ifBlank { parsed.name },
+                    subscriptionId = initial.subscriptionId, subscriptionName = initial.subscriptionName, isPinned = initial.isPinned))
+            }) { Text("Сохранить") } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+        )
+        return
+    }
     val colorScheme = MaterialTheme.colorScheme
     var name by remember { mutableStateOf(initial.name) }
     var host by remember { mutableStateOf(initial.host) }
@@ -1099,7 +1148,7 @@ private fun NodeEditorDialog(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    ProtocolType.entries.forEach { p ->
+                    ProtocolType.entries.filter { it != ProtocolType.AMNEZIAWG }.forEach { p ->
                         FilterChip(
                             selected = protocol == p,
                             onClick = {

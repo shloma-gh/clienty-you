@@ -43,6 +43,7 @@ object CoreConfigCompiler {
         ProtocolType.SOCKS5,
         ProtocolType.HTTP -> true
         ProtocolType.TUIC,
+        ProtocolType.AMNEZIAWG,
         ProtocolType.OPENVPN,
         ProtocolType.SSH -> false
     }

@@ -1,0 +1,58 @@
+name: Build and verify
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: bash ./gradlew testDebugUnitTest assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClientyYou-Android-dev
+          path: app/build/outputs/apk/debug/*.apk
+  awg-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: amnezia-vpn/amneziawg-windows
+          ref: e90531d15802cb976773f3b63443bc281f738ca3
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: go build -buildmode c-shared -ldflags '-w -s' -trimpath -o tunnel.dll
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '1'
+          CC: x86_64-w64-mingw32-gcc
+          CGO_CFLAGS: '-O3 -DWINVER=0x0601'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AmneziaWG-core
+          path: tunnel.dll
+  windows:
+    runs-on: windows-latest
+    needs: awg-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AmneziaWG-core
+          path: native-core
+      - shell: pwsh
+        run: ./windows/tests/run.ps1 -AmneziaDll ./native-core/tunnel.dll
+      - shell: pwsh
+        run: ./windows/build.ps1 -AmneziaDll ./native-core/tunnel.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClientyYou-Windows-x64
+          path: windows/build/ClientyYou.exe

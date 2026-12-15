@@ -1,5 +1,7 @@
 package app.clienty.vpn.data.parser
 
+import android.content.Context
+import app.clienty.vpn.data.DeviceIdentity
 import android.util.Base64
 import app.clienty.vpn.data.model.VpnNode
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +23,7 @@ data class SubscriptionFetchResult(
 
 object SubscriptionFetcher {
 
-    suspend fun fetch(rawUrl: String): SubscriptionFetchResult = withContext(Dispatchers.IO) {
+    suspend fun fetch(rawUrl: String, context: Context): SubscriptionFetchResult = withContext(Dispatchers.IO) {
         val normalizedUrl = rawUrl.trim()
         if (!normalizedUrl.startsWith("http://", ignoreCase = true) &&
             !normalizedUrl.startsWith("https://", ignoreCase = true)
@@ -38,12 +40,22 @@ object SubscriptionFetcher {
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "ClientyYou/1.0 (Android; sing-box)")
+                DeviceIdentity.headers(context).forEach { (key, value) -> setRequestProperty(key, value) }
                 setRequestProperty("Accept", "*/*")
             }
 
             try {
                 val code = conn.responseCode
+                if (conn.getHeaderField("x-hwid-blocked").equals("true", true)) {
+                    return@withContext SubscriptionFetchResult(emptyList(), error = "Это устройство заблокировано провайдером подписки.")
+                }
+                if (conn.getHeaderField("x-hwid-max-devices-reached").equals("true", true) ||
+                    conn.getHeaderField("x-hwid-limit").equals("true", true)) {
+                    return@withContext SubscriptionFetchResult(emptyList(), error = "Достигнут лимит устройств подписки. Удалите старое устройство в личном кабинете или обратитесь к провайдеру.")
+                }
+                if (conn.getHeaderField("x-hwid-not-supported").equals("true", true)) {
+                    return@withContext SubscriptionFetchResult(emptyList(), error = "Сервер не принял HWID устройства. Обратитесь к провайдеру подписки.")
+                }
                 if (code !in 200..299) {
                     return@withContext SubscriptionFetchResult(
                         nodes = emptyList(),

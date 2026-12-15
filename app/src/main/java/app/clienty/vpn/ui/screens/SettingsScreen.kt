@@ -44,6 +44,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.clienty.vpn.BuildConfig
+import app.clienty.vpn.data.DeviceIdentity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import app.clienty.vpn.data.model.AccentChoice
 import app.clienty.vpn.data.model.ClientySettings
 import app.clienty.vpn.data.model.Ipv6Mode
@@ -76,6 +80,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var currentCategory by remember { mutableStateOf(SettingsCategory.ROOT) }
 
     var showTunnelModeDialog by remember { mutableStateOf(false) }
@@ -102,6 +107,15 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.displayMedium,
                 color = colorScheme.onBackground,
                 modifier = Modifier.padding(bottom = 4.dp)
+            )
+            SettingValueRow(
+                title = "ID устройства (HWID)",
+                value = DeviceIdentity.hwid(context).take(16) + "…",
+                subtitle = "Передаётся серверу подписки для учёта лимита устройств. Нажмите, чтобы скопировать.",
+                onClick = {
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("HWID", DeviceIdentity.hwid(context)))
+                }
             )
 
             SettingsCategoryCard(

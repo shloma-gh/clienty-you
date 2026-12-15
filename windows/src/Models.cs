@@ -8,7 +8,7 @@ namespace ClientyYou.Windows
 {
     public enum ProtocolType
     {
-        VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard, SSH, SOCKS5, HTTP
+        VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard, SSH, SOCKS5, HTTP, AmneziaWG
     }
 
     public enum TransportType
@@ -81,6 +81,7 @@ namespace ClientyYou.Windows
 
     public class VpnNode
     {
+        public string WireGuardConfig { get; set; }
         public string Id { get; set; }
         public string Name { get; set; }
         public string CountryCode { get; set; }

@@ -35,19 +35,17 @@ namespace ClientyYou.Windows
             var result = new List<VpnNode>();
             if (string.IsNullOrWhiteSpace(rawInput)) return result;
             var trimmed = rawInput.Trim();
-
-            if (trimmed.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                trimmed.IndexOf("[Peer]", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                var wg = ParseWireGuardIni(trimmed);
-                if (wg != null) result.Add(wg);
-                return result;
-            }
+            if (trimmed.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("{") || trimmed.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0)
+                return AmneziaConfigParser.Parse(trimmed);
 
             IEnumerable<string> lines;
             if (!trimmed.Contains("://"))
             {
+                var amnezia = AmneziaConfigParser.Parse(trimmed);
+                if (amnezia.Count > 0) return amnezia;
                 var decoded = DecodeBase64Safe(trimmed);
+                if (decoded != null && (decoded.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) >= 0 || decoded.TrimStart().StartsWith("{") || decoded.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase)))
+                    return AmneziaConfigParser.Parse(decoded);
                 lines = decoded != null ? decoded.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
             }
             else
@@ -70,6 +68,7 @@ namespace ClientyYou.Windows
             try
             {
                 if (raw.StartsWith("vless://", StringComparison.OrdinalIgnoreCase)) return ParseVlessOrTrojan(raw, ProtocolType.VLESS);
+                if (raw.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase)) return AmneziaConfigParser.Parse(raw).FirstOrDefault();
                 if (raw.StartsWith("trojan://", StringComparison.OrdinalIgnoreCase)) return ParseVlessOrTrojan(raw, ProtocolType.Trojan);
                 if (raw.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase)) return ParseVmess(raw);
                 if (raw.StartsWith("ss://", StringComparison.OrdinalIgnoreCase)) return ParseShadowsocks(raw);
@@ -299,51 +298,6 @@ namespace ClientyYou.Windows
             };
         }
 
-        private static VpnNode ParseWireGuardIni(string ini)
-        {
-            string priv = "", pub = "", psk = "", endpoint = "", allowed = "0.0.0.0/0, ::/0";
-            int? mtu = null;
-            int ka = 25;
-            foreach (var rawLine in ini.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var line = rawLine.Trim();
-                if (line.StartsWith("#") || line.StartsWith("[")) continue;
-                int eq = line.IndexOf('=');
-                if (eq <= 0) continue;
-                var k = line.Substring(0, eq).Trim().ToLowerInvariant();
-                var v = line.Substring(eq + 1).Trim();
-                if (k == "privatekey") priv = v;
-                else if (k == "publickey") pub = v;
-                else if (k == "presharedkey") psk = v;
-                else if (k == "endpoint") endpoint = v;
-                else if (k == "allowedips") allowed = v;
-                else if (k == "mtu") { int m; if (int.TryParse(v, out m)) mtu = m; }
-                else if (k == "persistentkeepalive") { int x; if (int.TryParse(v, out x)) ka = x; }
-            }
-            if (string.IsNullOrWhiteSpace(endpoint)) return null;
-            int colon = endpoint.LastIndexOf(':');
-            string host = colon > 0 ? endpoint.Substring(0, colon) : endpoint;
-            int port = 51820;
-            if (colon > 0) int.TryParse(endpoint.Substring(colon + 1), out port);
-
-            return new VpnNode
-            {
-                Name = "WireGuard · " + host,
-                CountryCode = InferCountryCode("", host),
-                Host = host,
-                Port = port > 0 ? port : 51820,
-                Protocol = ProtocolType.WireGuard,
-                Transport = TransportType.UDP,
-                Security = SecurityLayer.WG_Noise,
-                Credential = priv,
-                PublicKey = pub,
-                PresharedKey = psk,
-                AllowedIps = allowed,
-                MtuOverride = mtu,
-                KeepaliveSec = ka
-            };
-        }
-
         private static VpnNode ParseSimpleAuthUri(string raw, ProtocolType protocol)
         {
             var norm = raw.StartsWith("socks://", StringComparison.OrdinalIgnoreCase)
@@ -371,6 +325,7 @@ namespace ClientyYou.Windows
 
         public static string ExportToUri(VpnNode n)
         {
+            if (!string.IsNullOrWhiteSpace(n.WireGuardConfig)) return n.WireGuardConfig;
             var title = Uri.EscapeDataString(n.Name ?? n.Host);
             if (n.Protocol == ProtocolType.VLESS || n.Protocol == ProtocolType.Trojan)
             {
@@ -449,9 +404,18 @@ namespace ClientyYou.Windows
                 var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = true };
                 using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) })
                 {
-                    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ClientyYou/1.0 (Windows; sing-box)");
+                    foreach (var header in DeviceIdentity.Headers())
+                        client.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
                     using (var resp = await client.GetAsync(url))
                     {
+                        IEnumerable<string> values;
+                        if (resp.Headers.TryGetValues("x-hwid-blocked", out values) && values.Any(v => v.Equals("true", StringComparison.OrdinalIgnoreCase)))
+                            return new SubscriptionFetchResult { Error = "Это устройство заблокировано провайдером подписки." };
+                        if ((resp.Headers.TryGetValues("x-hwid-max-devices-reached", out values) && values.Any(v => v.Equals("true", StringComparison.OrdinalIgnoreCase))) ||
+                            (resp.Headers.TryGetValues("x-hwid-limit", out values) && values.Any(v => v.Equals("true", StringComparison.OrdinalIgnoreCase))))
+                            return new SubscriptionFetchResult { Error = "Достигнут лимит устройств подписки. Удалите старое устройство в личном кабинете или обратитесь к провайдеру." };
+                        if (resp.Headers.TryGetValues("x-hwid-not-supported", out values) && values.Any(v => v.Equals("true", StringComparison.OrdinalIgnoreCase)))
+                            return new SubscriptionFetchResult { Error = "Сервер не принял HWID устройства. Обратитесь к провайдеру подписки." };
                         if (!resp.IsSuccessStatusCode)
                         {
                             return new SubscriptionFetchResult { Error = string.Format("HTTP {0}: {1}", (int)resp.StatusCode, resp.ReasonPhrase) };
