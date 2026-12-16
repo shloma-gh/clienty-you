@@ -67,6 +67,26 @@ namespace ClientyYou.Windows
             AppendLog("INFO", "CORE", "Журнал очищен");
         }
 
+        private void CollectAwgDiagnostics()
+        {
+            foreach (var line in AmneziaService.ReadDiagnostics().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                AppendLog("INFO", "AWG-DETAIL", line);
+        }
+
+        public string BuildDiagnosticReport()
+        {
+            var report = new StringBuilder();
+            report.AppendLine("Clienty You — Windows diagnostics");
+            report.AppendLine("Time: " + DateTimeOffset.Now.ToString("o"));
+            report.AppendLine("OS: " + Environment.OSVersion.VersionString);
+            report.AppendLine("64-bit process: " + Environment.Is64BitProcess + "; Administrator: " + IsAdministrator());
+            report.AppendLine("--- Application log ---");
+            report.Append(DiagnosticLog.ReadRecent());
+            report.AppendLine("--- AmneziaWG service and core ---");
+            report.Append(AmneziaService.ReadDiagnostics());
+            return report.ToString();
+        }
+
         public void AppendLog(string level, string tag, string msg)
         {
             var entry = new LogEntry
@@ -74,8 +94,9 @@ namespace ClientyYou.Windows
                 Timestamp = DateTime.Now.ToString("HH:mm:ss"),
                 Level = level,
                 Tag = tag,
-                Message = msg
+                Message = DiagnosticLog.Clean(msg)
             };
+            DiagnosticLog.Write(level, tag, entry.Message);
             lock (_logs)
             {
                 _logs.Add(entry);
@@ -147,6 +168,7 @@ namespace ClientyYou.Windows
 
             if (node.Protocol == ProtocolType.AmneziaWG || !string.IsNullOrWhiteSpace(node.WireGuardConfig)) {
                 try {
+                    AppendLog("INFO", "AWG", "Начало подключения AmneziaWG");
                     _amnezia = new AmneziaService();
                     _amnezia.Start(node);
                     ConnectedSince = DateTime.Now;
@@ -177,6 +199,7 @@ namespace ClientyYou.Windows
                 } catch (Exception ex) {
                     LastError = ex.Message;
                     AppendLog("WARN", "AWG", ex.Message);
+                    CollectAwgDiagnostics();
                     if (_amnezia != null) { try { _amnezia.Stop(); } catch { } _amnezia = null; }
                     NotifyStateChanged(); return false;
                 }

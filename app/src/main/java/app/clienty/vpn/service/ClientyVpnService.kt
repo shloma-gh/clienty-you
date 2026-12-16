@@ -52,6 +52,9 @@ class ClientyVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var telemetryJob: Job? = null
     private var probeJob: Job? = null
+    private var recoveryJob: Job? = null
+    private var networkReconnectJob: Job? = null
+    private var recoveryAttempts = 0
     @Volatile private var destroyed = false
     private var coreEnvironmentReady = false
     private var tunInterface: ParcelFileDescriptor? = null
@@ -82,6 +85,7 @@ class ClientyVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                VpnRuntimeStore.appendLog(LogLevel.INFO, "VPN", "Получен запрос отключения")
                 serviceScope.launch {
                     commandMutex.withLock {
                         if (destroyed) return@withLock
@@ -106,6 +110,16 @@ class ClientyVpnService : VpnService() {
                 serviceScope.launch {
                     commandMutex.withLock {
                         if (destroyed) return@withLock
+                        if (intent == null) {
+                            val wanted = repository.getWantActive()
+                            val permitted = VpnService.prepare(this@ClientyVpnService) == null
+                            VpnRuntimeStore.appendLog(LogLevel.WARN, "VPN", "Системный перезапуск службы, active=$wanted, permission=$permitted")
+                            if (!wanted || !permitted) {
+                                stopTunnel(stopService = true)
+                                return@withLock
+                            }
+                        }
+                        recoveryAttempts = 0
                         repository.setWantActive(true)
                         startSafely()
                     }
@@ -123,10 +137,11 @@ class ClientyVpnService : VpnService() {
                 stopTunnel(stopService = true)
             }
         }
-        super.onRevoke()
+        // The default implementation stops the service immediately, before our cleanup finishes.
     }
 
     override fun onDestroy() {
+        VpnRuntimeStore.appendLog(LogLevel.WARN, "VPN", "Android уничтожает VPN-службу; active=${activeNode != null}")
         destroyed = true
         // Native shutdown may wait for network probes. Never block Android's main thread.
         cleanupScope.launch {
@@ -246,15 +261,21 @@ class ClientyVpnService : VpnService() {
                 requestTileUpdate()
                 telemetryJob = serviceScope.launch {
                     var previous = 0L to 0L
-                    while (isActive && engine.isRunning) {
-                        delay(1000)
-                        val totals = engine.totals()
-                        VpnRuntimeStore.updateTelemetry { it.copy(
-                            rxBytesTotal = totals.first, txBytesTotal = totals.second,
-                            rxBytesPerSec = (totals.first - previous.first).coerceAtLeast(0),
-                            txBytesPerSec = (totals.second - previous.second).coerceAtLeast(0)
-                        ) }
-                        previous = totals
+                    try {
+                        while (isActive && engine.isRunning) {
+                            delay(1000)
+                            val totals = engine.totals()
+                            VpnRuntimeStore.updateTelemetry { it.copy(
+                                rxBytesTotal = totals.first, txBytesTotal = totals.second,
+                                rxBytesPerSec = (totals.first - previous.first).coerceAtLeast(0),
+                                txBytesPerSec = (totals.second - previous.second).coerceAtLeast(0)
+                            ) }
+                            previous = totals
+                        }
+                        if (isActive) scheduleRecovery(node, "AmneziaWG остановился")
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) {
+                        scheduleRecovery(node, "Ошибка AmneziaWG: ${e.localizedMessage}")
                     }
                 }
             } catch (err: Exception) {
@@ -485,6 +506,29 @@ class ClientyVpnService : VpnService() {
                     )
                 }
             }
+            if (isActive) scheduleRecovery(node, "Ядро Xray неожиданно остановилось")
+        }
+    }
+
+    private fun scheduleRecovery(node: VpnNode, reason: String) {
+        VpnRuntimeStore.appendLog(LogLevel.WARN, "VPN", reason)
+        if (recoveryJob?.isActive == true || destroyed) return
+        if (recoveryAttempts >= 3) {
+            VpnRuntimeStore.setState(ConnectionState.ERROR, reason)
+            return
+        }
+        recoveryAttempts++
+        val attempt = recoveryAttempts
+        VpnRuntimeStore.setState(ConnectionState.CONNECTING)
+        recoveryJob = serviceScope.launch {
+            delay(attempt * 2000L)
+            commandMutex.withLock {
+                if (destroyed || activeNode?.id != node.id || !repository.getWantActive() ||
+                    VpnService.prepare(this@ClientyVpnService) != null) return@withLock
+                recoveryJob = null
+                VpnRuntimeStore.appendLog(LogLevel.INFO, "VPN", "Повторный запуск туннеля, попытка $attempt/3")
+                startSafely()
+            }
         }
     }
 
@@ -508,6 +552,10 @@ class ClientyVpnService : VpnService() {
     }
 
     private fun releaseResources() {
+        networkReconnectJob?.cancel()
+        networkReconnectJob = null
+        recoveryJob?.cancel()
+        recoveryJob = null
         telemetryJob?.cancel()
         telemetryJob = null
         probeJob?.cancel()
@@ -567,6 +615,18 @@ class ClientyVpnService : VpnService() {
                     return
                 }
                 VpnRuntimeStore.appendLog(LogLevel.INFO, "NET", "Обнаружена смена базовой сети")
+                networkReconnectJob?.cancel()
+                val node = activeNode ?: return
+                networkReconnectJob = serviceScope.launch {
+                    delay(2000)
+                    commandMutex.withLock {
+                        if (destroyed || activeNode?.id != node.id || !repository.getWantActive() ||
+                            VpnService.prepare(this@ClientyVpnService) != null) return@withLock
+                        networkReconnectJob = null
+                        VpnRuntimeStore.appendLog(LogLevel.INFO, "NET", "Перезапуск туннеля после смены сети")
+                        startSafely()
+                    }
+                }
             }
 
             override fun onLost(network: Network) {

@@ -42,19 +42,33 @@ object VpnRuntimeStore {
     }
 
     fun appendLog(level: LogLevel, tag: String, message: String) {
+        val safe = DiagnosticJournal.clean(message)
         val entry = LogEntry(
             id = logIdSeq.getAndIncrement(),
             timestamp = timeFormat.format(Date()),
             level = level,
             tag = tag,
-            message = message
+            message = safe
         )
+        DiagnosticJournal.write("${entry.timestamp}\t${level.name}\t${DiagnosticJournal.clean(tag)}\t$safe")
         _logs.update { current ->
             (current + entry).takeLast(400)
         }
     }
 
+    fun restoreJournal() {
+        val restored = DiagnosticJournal.read().lineSequence().mapNotNull { line ->
+            val fields = line.split('\t', limit = 4)
+            if (fields.size != 4) return@mapNotNull null
+            val level = runCatching { LogLevel.valueOf(fields[1]) }.getOrNull() ?: return@mapNotNull null
+            LogEntry(logIdSeq.getAndIncrement(), fields[0], level, fields[2], fields[3])
+        }.toList().takeLast(399)
+        _logs.value = restored
+        appendLog(LogLevel.INFO, "APP", "Приложение запущено, предыдущий журнал восстановлен")
+    }
+
     fun clearLogs() {
+        DiagnosticJournal.clear()
         _logs.value = emptyList()
         appendLog(LogLevel.INFO, "CORE", "Журнал очищен")
     }

@@ -19,6 +19,21 @@ public static class IntegrationTests
     public static void Main(string[] args)
     {
         var key = Convert.ToBase64String(Enumerable.Repeat((byte)1, 32).ToArray());
+        var clean = DiagnosticLog.Clean("PrivateKey = " + key + " https://example.com/sub/secret 11111111-1111-1111-1111-111111111111");
+        Check(!clean.Contains(key) && !clean.Contains("example.com") && !clean.Contains("11111111-1111"), "Diagnostic secrets leaked");
+        var ringPath = Path.GetTempFileName();
+        try {
+            using (var writer = new BinaryWriter(File.Create(ringPath))) {
+                writer.Write((uint)0x0badbabe); writer.Write((uint)2);
+                for (int i = 0; i < 2048; i++) {
+                    writer.Write(i < 2 ? (DateTime.UtcNow.Ticks - 621355968000000000L) * 100 : 0L);
+                    var line = Encoding.UTF8.GetBytes(i == 0 ? "[TUN] [ClientyYouAWG] error " + key : "[TUN] [Other] private data");
+                    writer.Write(line); writer.Write(new byte[512 - line.Length]);
+                }
+            }
+            var lines = DiagnosticLog.ReadTunnelRing(ringPath, DateTime.UtcNow.AddMinutes(-1));
+            Check(lines.Count == 1 && !lines[0].Contains(key), "Tunnel journal filtering failed");
+        } finally { File.Delete(ringPath); }
         var conf = "[Interface]\nPrivateKey = " + key + "\nAddress = 10.8.0.2/32, fd00::2/128\nDNS = 1.1.1.1\nJc = 4\nS1 = 15\nS2 = 20\nS3 = 12\nS4 = 12\nH1 = 100-110\nH2 = 200-210\nH3 = 300-310\nH4 = 400-410\nI1 = <b 0xaabb><r 20>\nHeaderProtectionKey = " + key + "\nRandomTrailers = on\n[Peer]\nPublicKey = " + key + "\nEndpoint = [2001:db8::1]:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n";
         var node = UriConfigParser.ParseBatch(conf).Single();
         var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(conf)).TrimEnd('=').Replace('+', '-').Replace('/', '_');

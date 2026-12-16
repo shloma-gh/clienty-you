@@ -1290,7 +1290,7 @@ namespace ClientyYou.Windows
             var hdr = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             left.Children.Add(TonalIconButton(ClientyIconsWin.ChevronLeft, () => { _activeTab = 0; RenderCurrentTab(); }));
-            left.Children.Add(new TextBlock { Text = "Журнал ядра", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = Brush(_pal.Ink), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            left.Children.Add(new TextBlock { Text = "Журнал диагностики", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = Brush(_pal.Ink), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
 
             var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var copyBtn = TonalIconButton(ClientyIconsWin.Clipboard, () =>
@@ -1307,6 +1307,18 @@ namespace ClientyYou.Windows
             hdr.Children.Add(left);
             hdr.Children.Add(right);
             stack.Children.Add(hdr);
+            var export = ActionBtn("Сохранить отчёт диагностики", false, () => {
+                try {
+                    var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "Текстовый файл (*.txt)|*.txt", FileName = "ClientyYou-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt" };
+                    if (dialog.ShowDialog() == true) {
+                        System.IO.File.WriteAllText(dialog.FileName, _core.BuildDiagnosticReport(), new System.Text.UTF8Encoding(false));
+                        ShowBanner("Отчёт сохранён");
+                    }
+                } catch (Exception ex) { ShowBanner("Не удалось сохранить отчёт: " + ex.Message); }
+            });
+            export.Margin = new Thickness(0, 0, 0, 8);
+            stack.Children.Add(export);
+            stack.Children.Add(new TextBlock { Text = "Отчёт содержит события приложения и службы. Для доступа к журналу службы запустите приложение от администратора.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Brush(_pal.InkMuted), Margin = new Thickness(0, 0, 0, 10) });
 
             var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
             chips.Children.Add(FilterChipBtn("Все", _logFilter == null, () => { _logFilter = null; RenderCurrentTab(); }));

@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -15,7 +16,30 @@ namespace ClientyYou.Windows
     public sealed class AmneziaService
     {
         private const string Name = "ClientyYouAWG";
+        private static string ServiceDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.4"); } }
+        private static void ServiceLog(string message)
+        {
+            try {
+                var path = Path.Combine(ServiceDirectory, "service-diagnostics.log");
+                if (File.Exists(path) && new FileInfo(path).Length > 256 * 1024) File.WriteAllText(path, "");
+                File.AppendAllText(path, DateTimeOffset.Now.ToString("o") + " " + DiagnosticLog.Clean(message) + Environment.NewLine, new UTF8Encoding(false));
+            } catch { }
+        }
+        public static string ReadDiagnostics()
+        {
+            var result = new StringBuilder();
+            try {
+                var path = Path.Combine(ServiceDirectory, "service-diagnostics.log");
+                if (File.Exists(path)) result.AppendLine(File.ReadAllText(path, Encoding.UTF8));
+            } catch (Exception ex) { result.AppendLine("Журнал службы недоступен: " + DiagnosticLog.Clean(ex.Message)); }
+            try {
+                var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AmneziaWG", "Data", "log.bin");
+                if (File.Exists(path)) foreach (var line in DiagnosticLog.ReadTunnelRing(path, DateTime.UtcNow.AddMinutes(-30)).AsEnumerable().Reverse().Take(100).Reverse()) result.AppendLine(line);
+            } catch (Exception ex) { result.AppendLine("Журнал ядра недоступен: " + DiagnosticLog.Clean(ex.Message)); }
+            return result.ToString();
+        }
         private volatile bool _started;
+        private static void Trace(string message) { DiagnosticLog.Write("INFO", "AWG", message); }
         public bool IsRunning { get { return _started; } }
         public bool CheckRunning() {
             if (!_started) return false;
@@ -25,10 +49,11 @@ namespace ClientyYou.Windows
 
         public void Start(VpnNode node)
         {
+            Trace("Проверка прав и конфигурации");
             if (!CoreManager.IsAdministrator()) throw new InvalidOperationException("AmneziaWG требует запуска от имени администратора (системный TUN)");
             AmneziaConfigParser.ParseIni(node.WireGuardConfig); // Reject shell hooks before writing any privileged config.
             // LocalSystem must never execute code from Downloads or a user-writable cache.
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.3");
+            var dir = ServiceDirectory;
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(true, false);
             foreach (var sid in new[] { new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
@@ -37,6 +62,7 @@ namespace ClientyYou.Windows
             if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Каталог службы не должен быть ссылкой");
             Directory.SetAccessControl(dir, security);
+            Trace("Защищённый каталог службы подготовлен");
             bool exists;
             using (var service = new ServiceController(Name)) {
                 try {
@@ -52,13 +78,16 @@ namespace ClientyYou.Windows
                 File.Copy(currentExe, serviceExe, true);
             ExtractServiceResource("tunnel.dll.gz", Path.Combine(dir, "tunnel.dll"));
             ExtractServiceResource("wintun.dll.gz", Path.Combine(dir, "wintun.dll"));
+            Trace("Компоненты службы распакованы");
             var command = "\"" + serviceExe + "\" --awg-service \"" + configPath + "\" \"" + dir + "\"";
             RunSc((exists ? "config " : "create ") + Name + " binPath= \"" + command.Replace("\"", "\\\"") + "\" start= demand depend= Nsi");
             // The upstream WFP rules require the service SID in the process token.
             RunSc("sidtype " + Name + " unrestricted");
+            Trace("Служба настроена, SID unrestricted");
             _started = true;
             try {
                 using (var service = new ServiceController(Name)) { service.Start(); WaitForState(service, ServiceControllerStatus.Running, 25); }
+                Trace("Служба перешла в состояние Running");
             } catch { try { Stop(); } catch { } throw; }
         }
 
@@ -99,11 +128,13 @@ namespace ClientyYou.Windows
         public void Stop()
         {
             if (!_started) return;
+            Trace("Запрос остановки службы");
             using (var service = new ServiceController(Name)) {
                 service.Refresh();
                 if (service.Status != ServiceControllerStatus.Stopped) { service.Stop(); WaitForState(service, ServiceControllerStatus.Stopped, 20); }
             }
             _started = false;
+            Trace("Служба остановлена");
         }
 
         public long[] Totals()
@@ -146,8 +177,11 @@ namespace ClientyYou.Windows
 
         public static void RunService(string configPath, string coreDir)
         {
+            try {
+            ServiceLog("Запуск службы");
             var config = File.ReadAllText(configPath);
             AmneziaConfigParser.ParseIni(config);
+            ServiceLog("Конфигурация проверена");
             SetDllDirectory(coreDir);
             // Go's Wintun loader searches application/system directories. Preload the
             // bundled DLL by absolute path so it also works from our extracted cache.
@@ -155,10 +189,18 @@ namespace ClientyYou.Windows
                 throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             var module = LoadLibrary(Path.Combine(coreDir, "tunnel.dll"));
             if (module == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            ServiceLog("Библиотеки Wintun и AmneziaWG загружены");
             var entry = GetProcAddress(module, "WireGuardTunnelService");
             if (entry == IntPtr.Zero) throw new EntryPointNotFoundException("WireGuardTunnelService");
             var run = (TunnelService)Marshal.GetDelegateForFunctionPointer(entry, typeof(TunnelService));
-            if (!run(config, Name)) Environment.ExitCode = 1;
+            ServiceLog("Передача управления ядру AmneziaWG");
+            bool success = run(config, Name);
+            ServiceLog("Ядро завершилось, результат=" + success);
+            if (!success) Environment.ExitCode = 1;
+            } catch (Exception ex) {
+                ServiceLog("Ошибка службы: " + ex.GetType().Name + ": " + ex.Message);
+                Environment.ExitCode = 1;
+            }
         }
     }
 }
