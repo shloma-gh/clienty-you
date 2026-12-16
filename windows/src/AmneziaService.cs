@@ -16,7 +16,7 @@ namespace ClientyYou.Windows
     public sealed class AmneziaService
     {
         private const string Name = "ClientyYouAWG";
-        private static string ServiceDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.5"); } }
+        private static string ServiceDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.6"); } }
         private static void ServiceLog(string message)
         {
             try {
@@ -29,12 +29,24 @@ namespace ClientyYou.Windows
         {
             var result = new StringBuilder();
             try {
+                using (var service = new ServiceController(Name)) {
+                    SERVICE_STATUS status;
+                    result.AppendLine("Служба: " + service.Status);
+                    if (QueryServiceStatus(service.ServiceHandle.DangerousGetHandle(), out status))
+                        result.AppendLine("Код Windows: " + status.Win32ExitCode + ", код службы: " + status.ServiceSpecificExitCode);
+                }
+            } catch (Exception ex) { result.AppendLine("Статус службы недоступен: " + DiagnosticLog.Clean(ex.GetBaseException().Message)); }
+            try {
                 var path = Path.Combine(ServiceDirectory, "service-diagnostics.log");
-                if (File.Exists(path)) result.AppendLine(File.ReadAllText(path, Encoding.UTF8));
+                result.AppendLine(File.ReadAllText(path, Encoding.UTF8));
+            } catch (FileNotFoundException) { result.AppendLine("Журнал службы ещё не создан."); }
+              catch (DirectoryNotFoundException) { result.AppendLine("Каталог службы ещё не создан.");
             } catch (Exception ex) { result.AppendLine("Журнал службы недоступен: " + DiagnosticLog.Clean(ex.Message)); }
             try {
                 var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AmneziaWG", "Data", "log.bin");
-                if (File.Exists(path)) foreach (var line in DiagnosticLog.ReadTunnelRing(path, DateTime.UtcNow.AddMinutes(-30)).AsEnumerable().Reverse().Take(100).Reverse()) result.AppendLine(line);
+                foreach (var line in DiagnosticLog.ReadTunnelRing(path, DateTime.UtcNow.AddDays(-1)).AsEnumerable().Reverse().Take(100).Reverse()) result.AppendLine(line);
+            } catch (FileNotFoundException) { result.AppendLine("Журнал ядра ещё не создан."); }
+              catch (DirectoryNotFoundException) { result.AppendLine("Каталог журнала ядра ещё не создан.");
             } catch (Exception ex) { result.AppendLine("Журнал ядра недоступен: " + DiagnosticLog.Clean(ex.Message)); }
             return result.ToString();
         }
@@ -139,7 +151,7 @@ namespace ClientyYou.Windows
 
         public long[] Totals()
         {
-            long rx = 0, tx = 0;
+            long rx = 0, tx = 0, handshake = 0;
             using (var pipe = new NamedPipeClientStream(".", @"ProtectedPrefix\Administrators\AmneziaWG\" + Name, PipeDirection.InOut, PipeOptions.Asynchronous)) {
                 pipe.Connect(500);
                 var request = Encoding.ASCII.GetBytes("get=1\n\n");
@@ -151,12 +163,14 @@ namespace ClientyYou.Windows
                             long val;
                             if (line.StartsWith("rx_bytes=") && long.TryParse(line.Substring(9), out val)) rx += val;
                             if (line.StartsWith("tx_bytes=") && long.TryParse(line.Substring(9), out val)) tx += val;
+                            if (line.StartsWith("last_handshake_time_sec=") && long.TryParse(line.Substring(24), out val)) handshake = Math.Max(handshake, val);
+                            if (line.StartsWith("errno=") && line != "errno=0") throw new IOException("Ошибка UAPI: " + line);
                         }
                     }
                 });
                 if (!read.Wait(1000)) { pipe.Dispose(); throw new System.TimeoutException("AWG statistics timeout"); }
             }
-            return new[] { rx, tx };
+            return new[] { rx, tx, handshake };
         }
 
         private static void RunSc(string args)

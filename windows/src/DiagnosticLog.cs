@@ -41,6 +41,14 @@ namespace ClientyYou.Windows
                 return result.ToString();
             }
         }
+        public static void Clear()
+        {
+            lock (Gate) {
+                foreach (var name in new[] { "clienty.log", "clienty.log.1" }) {
+                    try { var path = Path.Combine(DirectoryPath, name); if (File.Exists(path)) File.Delete(path); } catch { }
+                }
+            }
+        }
         public static List<string> ReadTunnelRing(string path, DateTime sinceUtc)
         {
             var entries = new List<KeyValuePair<long, string>>();
@@ -56,7 +64,8 @@ namespace ClientyYou.Windows
                     int end = Array.IndexOf(bytes, (byte)0);
                     string line = Encoding.UTF8.GetString(bytes, 0, end < 0 ? bytes.Length : end);
                     if (!line.StartsWith("[TUN] [ClientyYouAWG] ", StringComparison.Ordinal)) continue;
-                    entries.Add(new KeyValuePair<long, string>(ns, Clean(line)));
+                    var stamp = new DateTime(621355968000000000L + ns / 100, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff");
+                    entries.Add(new KeyValuePair<long, string>(ns, stamp + " " + Clean(line)));
                 }
             }
             return entries.OrderBy(e => e.Key).Select(e => e.Value).ToList();

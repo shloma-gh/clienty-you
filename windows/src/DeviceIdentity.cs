@@ -44,7 +44,7 @@ namespace ClientyYou.Windows
                 { "x-hwid", Hwid }, { "x-device-os", "Windows" },
                 { "x-ver-os", Environment.OSVersion.Version.ToString() },
                 { "x-device-model", Environment.Is64BitOperatingSystem ? "PC x64" : "PC x86" },
-                { "User-Agent", "ClientyYou/1.2.5 (Windows; sing-box; AmneziaWG)" }
+                { "User-Agent", "ClientyYou/1.2.6 (Windows; sing-box; AmneziaWG)" }
             };
         }
     }

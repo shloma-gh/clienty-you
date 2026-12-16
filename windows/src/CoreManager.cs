@@ -56,6 +56,17 @@ namespace ClientyYou.Windows
         public event Action TrafficUpdated;
 
         private readonly List<LogEntry> _logs = new List<LogEntry>();
+        public CoreManager()
+        {
+            foreach (var line in DiagnosticLog.ReadRecent().Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+                int start = line.IndexOf(" [", StringComparison.Ordinal), end = line.IndexOf("] ", StringComparison.Ordinal);
+                if (start < 0 || end <= start) continue;
+                var meta = line.Substring(start + 2, end - start - 2).Split('/');
+                if (meta.Length != 2) continue;
+                _logs.Add(new LogEntry { Timestamp = line.Substring(0, start), Level = meta[0], Tag = meta[1], Message = DiagnosticLog.Clean(line.Substring(end + 2).TrimEnd('\r')) });
+            }
+            if (_logs.Count > 400) _logs.RemoveRange(0, _logs.Count - 400);
+        }
         public List<LogEntry> GetLogsSnapshot()
         {
             lock (_logs) return new List<LogEntry>(_logs);
@@ -63,6 +74,7 @@ namespace ClientyYou.Windows
 
         public void ClearLogs()
         {
+            DiagnosticLog.Clear();
             lock (_logs) _logs.Clear();
             AppendLog("INFO", "CORE", "Журнал очищен");
         }
@@ -80,6 +92,10 @@ namespace ClientyYou.Windows
             report.AppendLine("Time: " + DateTimeOffset.Now.ToString("o"));
             report.AppendLine("OS: " + Environment.OSVersion.VersionString);
             report.AppendLine("64-bit process: " + Environment.Is64BitProcess + "; Administrator: " + IsAdministrator());
+            if (_amnezia != null && _amnezia.IsRunning) {
+                try { var stats = _amnezia.Totals(); report.AppendLine("AWG: rx=" + stats[0] + ", tx=" + stats[1] + ", last handshake Unix=" + stats[2]); }
+                catch (Exception ex) { report.AppendLine("AWG statistics error: " + DiagnosticLog.Clean(ex.GetBaseException().Message)); }
+            }
             report.AppendLine("--- Application log ---");
             report.Append(DiagnosticLog.ReadRecent());
             report.AppendLine("--- AmneziaWG service and core ---");
@@ -177,11 +193,14 @@ namespace ClientyYou.Windows
                     _trafficCts = new CancellationTokenSource();
                     var token = _trafficCts.Token;
                     Task.Run(async () => {
+                        var started = Stopwatch.StartNew();
+                        bool handshakeSeen = false, warned = false, statsFailed = false;
                         while (!token.IsCancellationRequested) {
                             await Task.Delay(1000, token);
                             if (!engine.CheckRunning()) {
                                 LastError = "Служба AmneziaWG остановлена. Проверьте конфигурацию и журнал событий Windows.";
                                 AppendLog("WARN", "AWG", LastError);
+                                CollectAwgDiagnostics();
                                 try { engine.Stop(); } catch { }
                                 if (_amnezia == engine) _amnezia = null;
                                 CleanupAfterExit(); break;
@@ -190,8 +209,24 @@ namespace ClientyYou.Windows
                                 var totals = engine.Totals();
                                 RxPerSec = Math.Max(0, totals[0] - RxTotalBytes); TxPerSec = Math.Max(0, totals[1] - TxTotalBytes);
                                 RxTotalBytes = totals[0]; TxTotalBytes = totals[1];
+                                statsFailed = false;
+                                if (totals[2] > 0 && !handshakeSeen) {
+                                    handshakeSeen = true;
+                                    AppendLog("INFO", "AWG", "Подтверждён обмен с сервером (handshake); RX=" + totals[0] + ", TX=" + totals[1]);
+                                }
+                                if (!handshakeSeen && !warned && started.Elapsed.TotalSeconds >= 15) {
+                                    warned = true;
+                                    AppendLog("WARN", "AWG", "За 15 секунд handshake не подтверждён. RX=" + totals[0] + ", TX=" + totals[1] + ". Проверьте доступность UDP-сервера и ключи профиля; попробуйте открыть сайт.");
+                                    CollectAwgDiagnostics();
+                                }
                                 var updated = TrafficUpdated; if (updated != null) updated();
-                            } catch (Exception ex) { AppendLog("DEBUG", "AWG", ex.Message); }
+                            } catch (Exception ex) {
+                                if (!statsFailed) {
+                                    AppendLog("WARN", "AWG", "Не удалось прочитать статистику туннеля: " + ex.GetBaseException().Message);
+                                    CollectAwgDiagnostics();
+                                }
+                                statsFailed = true;
+                            }
                         }
                     }, token);
                     NotifyStateChanged();

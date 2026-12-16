@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Media;
 
 namespace ClientyYou.Windows
@@ -55,8 +56,11 @@ namespace ClientyYou.Windows
                     g.FillRectangle(barBrush, 14, 14, 12, 4);
                 }
 
-                return Icon.FromHandle(bmp.GetHicon());
+                var handle = bmp.GetHicon();
+                try { using (var icon = Icon.FromHandle(handle)) return (Icon)icon.Clone(); }
+                finally { DestroyIcon(handle); }
             }
         }
+        [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr handle);
     }
 }

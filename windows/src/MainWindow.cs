@@ -303,6 +303,7 @@ namespace ClientyYou.Windows
         private readonly Dictionary<string, bool> _expandedFolders = new Dictionary<string, bool>();
         private readonly bool _autoConnectArg;
         private bool _forceExit = false;
+        private bool _trayDisposed;
         private bool _connectionBusy;
         private bool _closingAfterStop;
 
@@ -366,9 +367,8 @@ namespace ClientyYou.Windows
                     _connectionBusy = true;
                     try { await Task.Run(() => _core.Stop()); }
                     finally { _connectionBusy = false; }
-                    _tray.Visible = false;
-                    _tray.Dispose();
                     _closingAfterStop = true;
+                    DisposeTray();
                     Close();
                 }
             };
@@ -406,9 +406,23 @@ namespace ClientyYou.Windows
 
         private void UpdateTrayState()
         {
+            if (_trayDisposed) return;
+            var oldIcon = _tray.Icon;
             _tray.Icon = ClientyIconsWin.CreateTrayIcon(_core.IsRunning);
+            if (oldIcon != null) oldIcon.Dispose();
             var n = GetSelectedNode();
-            _tray.Text = _core.IsRunning ? "Clienty You — " + (n != null ? n.Name : "Подключен") : "Clienty You — Отключен";
+            var text = _core.IsRunning ? "Clienty You — " + (n != null ? n.Name : "Подключен") : "Clienty You — Отключен";
+            _tray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
+        }
+
+        private void DisposeTray()
+        {
+            if (_trayDisposed) return;
+            _trayDisposed = true;
+            var icon = _tray.Icon;
+            _tray.Visible = false;
+            _tray.Dispose();
+            if (icon != null) icon.Dispose();
         }
 
         private void BuildShell()
@@ -1136,6 +1150,7 @@ namespace ClientyYou.Windows
                             _core.Stop();
                             Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName) { Verb = "runas", Arguments = "--replace " + Process.GetCurrentProcess().Id, UseShellExecute = true });
                             _forceExit = true;
+                            DisposeTray();
                             Application.Current.Shutdown();
                         }
                         catch (Exception ex)
@@ -1293,9 +1308,8 @@ namespace ClientyYou.Windows
             var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var copyBtn = TonalIconButton(ClientyIconsWin.Clipboard, () =>
             {
-                var txt = string.Join("\r\n", _core.GetLogsSnapshot().Select(l => string.Format("{0} [{1}/{2}] {3}", l.Timestamp, l.Level, l.Tag, l.Message)));
-                System.Windows.Clipboard.SetText(txt);
-                ShowBanner("Журнал скопирован");
+                try { System.Windows.Clipboard.SetText(_core.BuildDiagnosticReport()); ShowBanner("Отчёт диагностики скопирован"); }
+                catch (Exception ex) { ShowBanner("Не удалось скопировать отчёт: " + ex.Message); }
             });
             copyBtn.Margin = new Thickness(0, 0, 8, 0);
             var clrBtn = ActionBtn("Очистить", false, () => { _core.ClearLogs(); RenderCurrentTab(); });
@@ -1317,6 +1331,7 @@ namespace ClientyYou.Windows
             export.Margin = new Thickness(0, 0, 0, 8);
             stack.Children.Add(export);
             stack.Children.Add(new TextBlock { Text = "Отчёт содержит события приложения и службы. Для доступа к журналу службы запустите приложение от администратора.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Brush(_pal.InkMuted), Margin = new Thickness(0, 0, 0, 10) });
+            stack.Children.Add(new TextBlock { Text = "Файл журнала: " + DiagnosticLog.DirectoryPath, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Brush(_pal.InkMuted), Margin = new Thickness(0, 0, 0, 10) });
 
             var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
             chips.Children.Add(FilterChipBtn("Все", _logFilter == null, () => { _logFilter = null; RenderCurrentTab(); }));
@@ -1396,8 +1411,7 @@ namespace ClientyYou.Windows
                 });
                 _core.Stop();
                 _forceExit = true;
-                _tray.Visible = false;
-                _tray.Dispose();
+                DisposeTray();
                 Application.Current.Shutdown();
             }
             catch (System.ComponentModel.Win32Exception ex)
