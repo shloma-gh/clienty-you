@@ -23,7 +23,7 @@ namespace ClientyYou.Windows
 
     public static class AppUpdater
     {
-        public const string CurrentVersion = "1.2.7";
+        public const string CurrentVersion = "1.2.8";
         private const string Api = "https://api.github.com/repos/shloma-gh/clienty-you/releases/latest";
         private const long MaxSize = 100L * 1024 * 1024;
         private static readonly Regex TagPattern = new Regex(@"\Av?(\d+\.\d+\.\d+)\z");

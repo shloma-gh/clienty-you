@@ -25,8 +25,8 @@ android {
         applicationId = "app.clienty.vpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.2.7"
+        versionCode = 9
+        versionName = "1.2.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

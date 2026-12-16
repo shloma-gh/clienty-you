@@ -66,6 +66,9 @@ public static class IntegrationTests
         FetchThroughMock("X-Hwid-Max-Devices-Reached: true\r\n", "HTTP/1.1 404 Not Found", id, true).GetAwaiter().GetResult();
         FetchThroughMock("X-Hwid-Blocked: true\r\n", "HTTP/1.1 404 Not Found", id, true).GetAwaiter().GetResult();
         if (args.Length > 1) {
+            var nativeBytes = Encoding.ASCII.GetString(File.ReadAllBytes(args[1]));
+            Check(nativeBytes.Contains("Binding v4 socket to interface") && nativeBytes.Contains("Monitoring default %s routes"),
+                "Native AWG lacks upstream default-route socket binding");
             var module = LoadLibrary(Path.GetFullPath(args[1]));
             Check(module != IntPtr.Zero, "Cannot load AWG DLL");
             Check(GetProcAddress(module, "WireGuardTunnelService") != IntPtr.Zero, "Missing native tunnel entry point");
