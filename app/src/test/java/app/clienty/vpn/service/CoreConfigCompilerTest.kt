@@ -12,6 +12,17 @@ import java.net.Socket
 import kotlin.concurrent.thread
 
 class CoreConfigCompilerTest {
+    @Test fun compilesExtendedRoutingRules() {
+        val rule = RoutingLists.parse("geoip:ru", RuleMatchType.DOMAIN_SUFFIX, RuleAction.BLOCK)
+        assertEquals(RuleMatchType.GEOIP, rule.matchType)
+        val config = CoreConfigCompiler.compile(node, ClientySettings(customRules = listOf(rule)))
+        assertTrue(config.contains("geoip:ru"))
+        assertTrue(config.contains("\"outboundTag\": \"block\""))
+        val list = RoutingLists.parse("list:(https://example.org/rules.txt)", RuleMatchType.DOMAIN_SUFFIX, RuleAction.DIRECT)
+        assertEquals(RuleMatchType.LIST, list.matchType)
+        assertEquals("https://example.org/rules.txt", list.pattern)
+    }
+
     private val node = VpnNode(
         name = "Test", countryCode = "XX", city = "", host = "example.com", port = 443,
         protocol = ProtocolType.VLESS, credential = "11111111-1111-1111-1111-111111111111",

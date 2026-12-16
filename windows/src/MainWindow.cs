@@ -1107,33 +1107,50 @@ namespace ClientyYou.Windows
             }
             else if (_routingSubTab == 1)
             {
-                var addRuleBtn = ActionBtn("+ Добавить правило", true, OpenAddRuleDialog, ClientyIconsWin.Plus);
-                addRuleBtn.Margin = new Thickness(0, 0, 0, 12);
-                stack.Children.Add(addRuleBtn);
-
-                foreach (var rule in _state.Settings.CustomRules.ToList())
+                stack.Children.Add(new TextBlock { Text = "Первое совпавшее правило имеет приоритет. После изменений переподключите туннель.", TextWrapping = TextWrapping.Wrap, Foreground = Brush(_pal.InkMuted) });
+                var grid = new Grid();
+                var actions = new[] { RuleAction.DIRECT, RuleAction.PROXY, RuleAction.BLOCK };
+                var titles = new[] { "Напрямую", "Прокси", "Блокировать" };
+                for (int i = 0; i < 3; i++)
                 {
-                    var ruleCard = Card(18, _pal.SurfaceLow);
-                    ruleCard.Margin = new Thickness(0, 0, 0, 8);
-                    var dock = new DockPanel();
-                    var sw = MaterialSwitch(rule.Enabled, v => { rule.Enabled = v; StateStorage.Save(_state); });
-                    var del = new TextBlock { Text = "Удал.", FontSize = 11, Foreground = Brush(_pal.Error), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
-                    del.MouseLeftButtonUp += (s, e) => { _state.Settings.CustomRules.Remove(rule); StateStorage.Save(_state); RenderCurrentTab(); };
-
-                    var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                    right.Children.Add(sw);
-                    right.Children.Add(del);
-                    DockPanel.SetDock(right, Dock.Right);
-
-                    var left = new StackPanel();
-                    left.Children.Add(new TextBlock { Text = string.Format("{0} · {1}", rule.Action, rule.Pattern), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brush(_pal.Ink) });
-                    left.Children.Add(new TextBlock { Text = rule.MatchType + (string.IsNullOrEmpty(rule.Note) ? "" : " · " + rule.Note), FontSize = 12, Foreground = Brush(_pal.InkMuted) });
-
-                    dock.Children.Add(right);
-                    dock.Children.Add(left);
-                    ruleCard.Child = dock;
-                    stack.Children.Add(ruleCard);
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    var action = actions[i];
+                    var col = new StackPanel { Margin = new Thickness(4) };
+                    col.Children.Add(new TextBlock { Text = titles[i], FontWeight = FontWeights.Bold, Foreground = Brush(_pal.Ink), TextWrapping = TextWrapping.Wrap });
+                    col.Children.Add(ActionBtn("+ Правило", true, () => OpenAddRuleDialog(action)));
+                    foreach (var rule in _state.Settings.CustomRules.Where(r => r.Action == action).ToList())
+                    {
+                        var card = Card(10, _pal.SurfaceLow);
+                        card.Margin = new Thickness(0, 8, 0, 0);
+                        var body = new StackPanel();
+                        body.Children.Add(new TextBlock { Text = rule.Pattern, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Foreground = Brush(_pal.Ink) });
+                        body.Children.Add(new TextBlock { Text = rule.MatchType.ToString(), Foreground = Brush(_pal.InkMuted), FontSize = 11 });
+                        body.Children.Add(new TextBlock { Text = "Приоритет " + (_state.Settings.CustomRules.IndexOf(rule) + 1), Foreground = Brush(_pal.InkMuted), FontSize = 11 });
+                        body.Children.Add(MaterialSwitch(rule.Enabled, v => { rule.Enabled = v; StateStorage.Save(_state); }));
+                        var priority = new StackPanel { Orientation = Orientation.Horizontal };
+                        foreach (int direction in new[] { -1, 1 })
+                        {
+                            int delta = direction;
+                            var move = new TextBlock { Text = delta < 0 ? "↑  " : "↓  ", Cursor = Cursors.Hand, Foreground = Brush(_pal.Accent), FontSize = 18 };
+                            move.MouseLeftButtonUp += (sender, e) => {
+                                var list = _state.Settings.CustomRules;
+                                int from = list.IndexOf(rule), to = from + delta;
+                                if (to < 0 || to >= list.Count) return;
+                                list.RemoveAt(from); list.Insert(to, rule); StateStorage.Save(_state); RenderCurrentTab();
+                            };
+                            priority.Children.Add(move);
+                        }
+                        body.Children.Add(priority);
+                        var edit = new TextBlock { Text = "Изменить", Cursor = Cursors.Hand, Foreground = Brush(_pal.Accent) };
+                        edit.MouseLeftButtonUp += (sender, e) => OpenAddRuleDialog(action, rule);
+                        body.Children.Add(edit);
+                        var del = new TextBlock { Text = "Удалить", Cursor = Cursors.Hand, Foreground = Brush(_pal.Error) };
+                        del.MouseLeftButtonUp += (sender, e) => { _state.Settings.CustomRules.Remove(rule); StateStorage.Save(_state); RenderCurrentTab(); };
+                        body.Children.Add(del); card.Child = body; col.Children.Add(card);
+                    }
+                    Grid.SetColumn(col, i); grid.Children.Add(col);
                 }
+                stack.Children.Add(grid);
             }
             else
             {
@@ -1146,6 +1163,10 @@ namespace ClientyYou.Windows
                 dnsCard.Child = dc;
                 stack.Children.Add(dnsCard);
 
+                var ncsiRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+                ncsiRow.Children.Add(MaterialSwitch(_state.Settings.WindowsConnectivityChecksDirect, v => { _state.Settings.WindowsConnectivityChecksDirect = v; StateStorage.Save(_state); }));
+                ncsiRow.Children.Add(new TextBlock { Text = "Проверки интернета Windows напрямую", Foreground = Brush(_pal.Ink), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8,0,0,0) });
+                stack.Children.Add(ncsiRow);
                 var boxCard = Card(20, _pal.SurfaceLow);
                 boxCard.Margin = new Thickness(0, 12, 0, 0);
                 var bc = new StackPanel();
@@ -1680,26 +1701,29 @@ namespace ClientyYou.Windows
             win.ShowDialog();
         }
 
-        private void OpenAddRuleDialog()
+        private void OpenAddRuleDialog(RuleAction action, RoutingRule existing = null)
         {
-            var win = new Window { Title = "Новое правило", Width = 380, Height = 300, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this, Background = Brush(_pal.Bg) };
+            var win = new Window { Title = "Правило маршрута", Width = 460, Height = 410, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this, Background = Brush(_pal.Bg) };
             var sp = new StackPanel { Margin = new Thickness(20) };
-            var typeBox = new ComboBox { ItemsSource = Enum.GetValues(typeof(RuleMatchType)), SelectedItem = RuleMatchType.DomainSuffix, Margin = new Thickness(0, 2, 0, 8) };
-            var actBox = new ComboBox { ItemsSource = Enum.GetValues(typeof(RuleAction)), SelectedItem = RuleAction.DIRECT, Margin = new Thickness(0, 2, 0, 8) };
-            var patBox = new TextBox { Margin = new Thickness(0, 2, 0, 12), Padding = new Thickness(6) };
+            var typeBox = new ComboBox { ItemsSource = Enum.GetValues(typeof(RuleMatchType)), SelectedItem = existing == null ? RuleMatchType.DomainSuffix : existing.MatchType, Margin = new Thickness(0, 2, 0, 8) };
+            var actBox = new ComboBox { ItemsSource = Enum.GetValues(typeof(RuleAction)), SelectedItem = action, Margin = new Thickness(0, 2, 0, 8) };
+            var patBox = new TextBox { Text = existing == null ? "" : existing.Pattern, Margin = new Thickness(0, 2, 0, 8), Padding = new Thickness(6) };
             sp.Children.Add(new TextBlock { Text = "Тип совпадения", Foreground = Brush(_pal.InkMuted) }); sp.Children.Add(typeBox);
             sp.Children.Add(new TextBlock { Text = "Действие", Foreground = Brush(_pal.InkMuted) }); sp.Children.Add(actBox);
-            sp.Children.Add(new TextBlock { Text = "Шаблон (.ru, 192.168.1.0/24)", Foreground = Brush(_pal.InkMuted) }); sp.Children.Add(patBox);
-            sp.Children.Add(ActionBtn("Добавить", true, () =>
-            {
-                if (string.IsNullOrWhiteSpace(patBox.Text)) return;
-                _state.Settings.CustomRules.Insert(0, new RoutingRule { MatchType = (RuleMatchType)typeBox.SelectedItem, Action = (RuleAction)actBox.SelectedItem, Pattern = patBox.Text.Trim() });
-                StateStorage.Save(_state);
-                win.Close();
-                RenderCurrentTab();
+            sp.Children.Add(new TextBlock { Text = "Шаблон или domain:, full:, geoip:, geosite:, list:", Foreground = Brush(_pal.InkMuted), TextWrapping = TextWrapping.Wrap }); sp.Children.Add(patBox);
+            sp.Children.Add(ActionBtn("Выбрать TXT", false, () => {
+                var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Текстовые списки|*.txt;*.list|Все файлы|*.*" };
+                if (dlg.ShowDialog(win) == true) { typeBox.SelectedItem = RuleMatchType.List; patBox.Text = dlg.FileName; }
             }));
-            win.Content = sp;
-            win.ShowDialog();
+            sp.Children.Add(ActionBtn("Сохранить", true, () => {
+                try {
+                    var parsed = RoutingLists.Parse(patBox.Text, (RuleMatchType)typeBox.SelectedItem, (RuleAction)actBox.SelectedItem);
+                    if (existing == null) _state.Settings.CustomRules.Insert(0, parsed);
+                    else { existing.MatchType = parsed.MatchType; existing.Pattern = parsed.Pattern; existing.Action = parsed.Action; }
+                    StateStorage.Save(_state); win.Close(); RenderCurrentTab();
+                } catch (Exception ex) { System.Windows.MessageBox.Show(win, ex.Message); }
+            }));
+            win.Content = sp; win.ShowDialog();
         }
 
         private void OpenNodeOptionsMenu(VpnNode node)

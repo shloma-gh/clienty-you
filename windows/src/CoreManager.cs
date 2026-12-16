@@ -92,6 +92,18 @@ namespace ClientyYou.Windows
             report.AppendLine("Time: " + DateTimeOffset.Now.ToString("o"));
             report.AppendLine("OS: " + Environment.OSVersion.VersionString);
             report.AppendLine("64-bit process: " + Environment.Is64BitProcess + "; Administrator: " + IsAdministrator());
+            try
+            {
+                var type = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));
+                object manager = Activator.CreateInstance(type);
+                try
+                {
+                    object connected = type.InvokeMember("IsConnectedToInternet", BindingFlags.GetProperty, null, manager, null);
+                    report.AppendLine("Windows NCSI Internet: " + connected);
+                }
+                finally { if (Marshal.IsComObject(manager)) Marshal.ReleaseComObject(manager); }
+            }
+            catch (Exception ex) { report.AppendLine("Windows NCSI status unavailable: " + DiagnosticLog.Clean(ex.GetBaseException().Message)); }
             if (_amnezia != null && _amnezia.IsRunning) {
                 try { var stats = _amnezia.Totals(); report.AppendLine("AWG: rx=" + stats[0] + ", tx=" + stats[1] + ", last handshake Unix=" + stats[2]); }
                 catch (Exception ex) { report.AppendLine("AWG statistics error: " + DiagnosticLog.Clean(ex.GetBaseException().Message)); }
@@ -257,7 +269,19 @@ namespace ClientyYou.Windows
                 return false;
             }
 
-            var cfgJson = SingBoxConfigBuilder.BuildJson(node, settings);
+            string cfgJson;
+            try
+            {
+                var rules = RoutingLists.Resolve(settings.CustomRules);
+                cfgJson = SingBoxConfigBuilder.BuildJson(node, settings, rules);
+            }
+            catch (Exception ex)
+            {
+                LastError = "Ошибка правил или DNS: " + ex.GetBaseException().Message;
+                AppendLog("WARN", "ROUTE", LastError);
+                NotifyStateChanged();
+                return false;
+            }
             var cfgPath = Path.Combine(StateStorage.DataDir, "active_config.json");
             File.WriteAllText(cfgPath, cfgJson, new UTF8Encoding(false));
 
@@ -296,7 +320,7 @@ namespace ClientyYou.Windows
 
                 if (settings.TunnelMode == WinTunnelMode.SystemProxy)
                 {
-                    ApplySystemProxy("127.0.0.1:" + settings.MixedPort);
+                    ApplySystemProxy("127.0.0.1:" + settings.MixedPort, settings.WindowsConnectivityChecksDirect);
                 }
 
                 StartTrafficMonitor(settings.ClashApiPort);
@@ -353,7 +377,7 @@ namespace ClientyYou.Windows
             NotifyStateChanged();
         }
 
-        private void ApplySystemProxy(string proxyServer)
+        private void ApplySystemProxy(string proxyServer, bool directWindowsChecks)
         {
             try
             {
@@ -366,7 +390,9 @@ namespace ClientyYou.Windows
 
                     key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                     key.SetValue("ProxyServer", proxyServer, RegistryValueKind.String);
-                    key.SetValue("ProxyOverride", "localhost;127.*;10.*;172.16.*;192.168.*;<local>", RegistryValueKind.String);
+                    string bypass = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+                    if (directWindowsChecks) bypass += ";www.msftconnecttest.com;ipv6.msftconnecttest.com;dns.msftncsi.com;www.msftncsi.com";
+                    key.SetValue("ProxyOverride", bypass, RegistryValueKind.String);
                     _proxyApplied = true;
                 }
                 InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);

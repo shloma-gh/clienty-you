@@ -289,7 +289,8 @@ class ClientyVpnService : VpnService() {
             initXrayCoreEnv()
             coreEnvironmentReady = true
         }
-        val compiledConfig = CoreConfigCompiler.compile(node, settings)
+        val resolvedRules = RoutingLists.resolve(this, settings.customRules)
+        val compiledConfig = CoreConfigCompiler.compile(node, settings.copy(customRules = resolvedRules))
         VpnRuntimeStore.appendLog(
             LogLevel.INFO,
             "CORE",

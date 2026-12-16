@@ -536,6 +536,23 @@ object CoreConfigCompiler {
                             putJsonArray("ip") { add(JsonPrimitive(rule.pattern.trim())) }
                         RuleMatchType.GEOSITE ->
                             putJsonArray("domain") { add(JsonPrimitive("geosite:${rule.pattern.trim()}")) }
+                        RuleMatchType.GEOIP ->
+                            putJsonArray("ip") { add(JsonPrimitive("geoip:${rule.pattern.trim()}")) }
+                        RuleMatchType.DOMAIN_KEYWORD ->
+                            putJsonArray("domain") { add(JsonPrimitive("keyword:${rule.pattern.trim()}")) }
+                        RuleMatchType.DOMAIN_REGEX ->
+                            putJsonArray("domain") { add(JsonPrimitive("regexp:${rule.pattern.trim()}")) }
+                        RuleMatchType.PORT -> {
+                            val port = rule.pattern.trim().toIntOrNull()
+                            require(port != null && port in 1..65535) { "Некорректный порт" }
+                            put("port", port.toString())
+                        }
+                        RuleMatchType.NETWORK -> {
+                            val network = rule.pattern.trim().lowercase()
+                            require(network == "tcp" || network == "udp") { "Сеть должна быть tcp или udp" }
+                            put("network", network)
+                        }
+                        RuleMatchType.LIST -> error("Список правил не раскрыт")
                     }
                     put("outboundTag", outTag)
                 })
@@ -570,10 +587,18 @@ object CoreConfigCompiler {
     private fun formatXrayDns(raw: String, mode: DnsMode): String {
         val clean = raw.trim()
         return when (mode) {
-            DnsMode.DOH -> if (clean.startsWith("https://")) clean else "https://$clean/dns-query"
-            DnsMode.DOT, DnsMode.DOQ, DnsMode.UDP ->
-                clean.removePrefix("https://").removePrefix("tls://").removePrefix("quic://").substringBefore("/")
-                    .ifBlank { "1.1.1.1" }
+            DnsMode.DOH -> {
+                val address = clean.substringAfter("://", clean).ifBlank { "dns.quad9.net" }
+                "https://" + address + if (address.contains("/")) "" else "/dns-query"
+            }
+            DnsMode.DOT, DnsMode.DOQ, DnsMode.UDP -> {
+                val host = clean.substringAfter("://", clean).substringBefore("/").ifBlank { "1.1.1.1" }
+                when (mode) {
+                    DnsMode.DOT -> "tls://$host"
+                    DnsMode.DOQ -> "quic://$host"
+                    else -> host
+                }
+            }
         }
     }
 }

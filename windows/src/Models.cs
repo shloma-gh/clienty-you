@@ -57,7 +57,7 @@ namespace ClientyYou.Windows
     }
 
     public enum RuleAction { PROXY, DIRECT, BLOCK }
-    public enum RuleMatchType { DomainSuffix, DomainExact, IpCidr, GeoSite }
+    public enum RuleMatchType { DomainSuffix, DomainExact, IpCidr, GeoSite, GeoIp, DomainKeyword, DomainRegex, Port, Network, List }
 
     public class RoutingRule
     {
@@ -190,6 +190,7 @@ namespace ClientyYou.Windows
         public bool TlsFragmentEnabled { get; set; }
         public bool TcpFastOpen { get; set; }
         public bool Ipv6Enabled { get; set; }
+        public bool WindowsConnectivityChecksDirect { get; set; }
         public DnsMode DnsMode { get; set; }
         public string PrimaryDns { get; set; }
         public string FallbackDns { get; set; }
@@ -217,6 +218,7 @@ namespace ClientyYou.Windows
             MuxProtocol = "h2mux";
             MuxMaxStreams = 8;
             TcpFastOpen = true;
+            WindowsConnectivityChecksDirect = true;
             DnsMode = DnsMode.DoH;
             PrimaryDns = "dns.quad9.net";
             FallbackDns = "1.1.1.1";

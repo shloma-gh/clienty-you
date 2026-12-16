@@ -1,5 +1,9 @@
 package app.clienty.vpn.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import app.clienty.vpn.service.RoutingLists
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -79,6 +83,7 @@ fun RoutingScreen(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var activeTab by remember { mutableIntStateOf(0) }
+    var ruleAction by remember { mutableStateOf(RuleAction.DIRECT) }
     var showAddRuleDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTab) {
@@ -133,9 +138,10 @@ fun RoutingScreen(
             0 -> RoutingRulesTab(
                 settings = settings,
                 onSetRoutingMode = onSetRoutingMode,
-                onOpenAddRule = { showAddRuleDialog = true },
+                onOpenAddRule = { ruleAction = it; showAddRuleDialog = true },
                 onToggleRule = onToggleRule,
-                onDeleteRule = onDeleteRule
+                onDeleteRule = onDeleteRule,
+                onUpdateSettings = onUpdateSettings
             )
             1 -> AppSplitTunnelTab(
                 settings = settings,
@@ -154,6 +160,7 @@ fun RoutingScreen(
 
     if (showAddRuleDialog) {
         AddRuleDialog(
+            initialAction = ruleAction,
             onDismiss = { showAddRuleDialog = false },
             onAdd = {
                 onAddRule(it)
@@ -167,9 +174,10 @@ fun RoutingScreen(
 private fun RoutingRulesTab(
     settings: ClientySettings,
     onSetRoutingMode: (RoutingMode) -> Unit,
-    onOpenAddRule: () -> Unit,
+    onOpenAddRule: (RuleAction) -> Unit,
     onToggleRule: (String) -> Unit,
-    onDeleteRule: (String) -> Unit
+    onDeleteRule: (String) -> Unit,
+    onUpdateSettings: ((ClientySettings) -> ClientySettings) -> Unit
 ) {
     val palette = LocalClientyPalette.current
     val colorScheme = MaterialTheme.colorScheme
@@ -225,91 +233,42 @@ private fun RoutingRulesTab(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        EditorialSectionHeader(
-            index = "02",
-            title = "Таблица правил (${settings.customRules.size})",
-            trailing = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable(onClick = onOpenAddRule)
-                ) {
-                    Icon(
-                        imageVector = ClientyIcons.Plus,
-                        contentDescription = null,
-                        tint = colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Добавить",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colorScheme.primary
-                    )
-                }
-            }
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            settings.customRules.forEach { rule ->
-                Surface(
-                    color = colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                TechnicalTag(
-                                    text = rule.action.label,
-                                    highlighted = rule.enabled,
-                                    accentColor = when (rule.action) {
-                                        RuleAction.PROXY -> colorScheme.primary
-                                        RuleAction.DIRECT -> palette.statusConnected
-                                        RuleAction.BLOCK -> colorScheme.error
+        EditorialSectionHeader(index = "02", title = "Правила маршрутов")
+        Text("Первое совпадение имеет приоритет. Переподключите VPN после изменений.",
+            modifier = Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,
+            color = colorScheme.onSurfaceVariant)
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(RuleAction.DIRECT to "Напрямую", RuleAction.PROXY to "Прокси", RuleAction.BLOCK to "Блокировать").forEach { (action, title) ->
+                Column(modifier = Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = colorScheme.onSurface)
+                    TextButton(onClick = { onOpenAddRule(action) }) { Text("+ Правило") }
+                    settings.customRules.filter { it.action == action }.forEach { rule ->
+                        Surface(color = colorScheme.surfaceContainerLow, shape = RoundedCornerShape(16.dp)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(rule.pattern, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                Text(rule.matchType.label, style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+                                Text("Приоритет ${settings.customRules.indexOf(rule) + 1}", style = MaterialTheme.typography.labelSmall)
+                                Switch(checked = rule.enabled, onCheckedChange = { onToggleRule(rule.id) })
+                                Row {
+                                    listOf(-1 to "↑", 1 to "↓").forEach { (delta, label) ->
+                                        TextButton(onClick = {
+                                            onUpdateSettings { current ->
+                                                val list = current.customRules.toMutableList()
+                                                val from = list.indexOfFirst { it.id == rule.id }
+                                                val to = from + delta
+                                                if (from >= 0 && to in list.indices) {
+                                                    val item = list.removeAt(from)
+                                                    list.add(to, item)
+                                                }
+                                                current.copy(customRules = list)
+                                            }
+                                        }) { Text(label) }
                                     }
-                                )
-                                Text(
-                                    text = rule.pattern,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (rule.enabled) colorScheme.onSurface else colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                }
+                                TextButton(onClick = { onDeleteRule(rule.id) }) { Text("Удалить") }
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${rule.matchType.label}${if (rule.note.isNotBlank()) " · ${rule.note}" else ""}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colorScheme.onSurfaceVariant
-                            )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Switch(
-                            checked = rule.enabled,
-                            onCheckedChange = { onToggleRule(rule.id) }
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Icon(
-                            imageVector = ClientyIcons.Trash,
-                            contentDescription = "Удалить правило",
-                            tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { onDeleteRule(rule.id) }
-                        )
                     }
                 }
             }
@@ -534,13 +493,13 @@ private fun DnsFilteringTab(
                 listOf(
                     "Quad9" to "https://dns.quad9.net/dns-query",
                     "Cloudflare" to "https://cloudflare-dns.com/dns-query",
-                    "AdGuard" to "tls://dns.adguard-dns.com"
+                    "AdGuard" to "https://dns.adguard-dns.com/dns-query"
                 ).forEach { (label, url) ->
                     FilterChip(
                         selected = primaryInput == url,
                         onClick = {
                             primaryInput = url
-                            onUpdateSettings { it.copy(primaryDns = url) }
+                            onUpdateSettings { it.copy(primaryDns = url, dnsMode = DnsMode.DOH) }
                         },
                         label = { Text(label) },
                         shape = RoundedCornerShape(12.dp)
@@ -608,6 +567,7 @@ private fun DnsFilteringTab(
 
 @Composable
 private fun AddRuleDialog(
+    initialAction: RuleAction,
     onDismiss: () -> Unit,
     onAdd: (RoutingRule) -> Unit
 ) {
@@ -615,7 +575,14 @@ private fun AddRuleDialog(
     var pattern by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var matchType by remember { mutableStateOf(RuleMatchType.DOMAIN_SUFFIX) }
-    var action by remember { mutableStateOf(RuleAction.DIRECT) }
+    var action by remember { mutableStateOf(initialAction) }
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            matchType = RuleMatchType.LIST; pattern = uri.toString()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -631,18 +598,9 @@ private fun AddRuleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("ТИП СОВПАДЕНИЯ", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     RuleMatchType.entries.forEach { t ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { matchType = t }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(selected = matchType == t, onClick = { matchType = t })
-                            Text(t.label, style = MaterialTheme.typography.bodyMedium, color = colorScheme.onSurface)
-                        }
+                        FilterChip(selected = matchType == t, onClick = { matchType = t }, label = { Text(t.label) })
                     }
                 }
                 Text("ДЕЙСТВИЕ", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
@@ -659,11 +617,12 @@ private fun AddRuleDialog(
                 OutlinedTextField(
                     value = pattern,
                     onValueChange = { pattern = it },
-                    label = { Text("Шаблон (.ru, 192.168.1.0/24)") },
+                    label = { Text("domain:, geoip:, list: или шаблон") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                TextButton(onClick = { picker.launch(arrayOf("text/*", "application/octet-stream")) }) { Text("Выбрать TXT") }
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -681,12 +640,7 @@ private fun AddRuleDialog(
                 onClick = {
                     if (pattern.isNotBlank()) {
                         onAdd(
-                            RoutingRule(
-                                matchType = matchType,
-                                pattern = pattern.trim(),
-                                action = action,
-                                note = note.trim()
-                            )
+                            RoutingLists.parse(pattern, matchType, action).copy(note = note.trim())
                         )
                     }
                 }

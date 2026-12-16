@@ -9,7 +9,7 @@ namespace ClientyYou.Windows
     {
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
 
-        public static string BuildJson(VpnNode node, WinSettings settings)
+        public static string BuildJson(VpnNode node, WinSettings settings, IList<RoutingRule> resolvedRules = null)
         {
             if (!string.IsNullOrWhiteSpace(node.WireGuardConfig)) return node.WireGuardConfig;
             if (node.Protocol == ProtocolType.AmneziaWG) throw new InvalidOperationException("Для AmneziaWG импортируйте полный .conf или vpn:// профиль");
@@ -19,9 +19,10 @@ namespace ClientyYou.Windows
                 { "dns", BuildDns(settings) },
                 { "inbounds", BuildInbounds(node, settings) },
                 { "outbounds", BuildOutbounds(node, settings) },
-                { "route", BuildRoute(node, settings) },
+                { "route", BuildRoute(node, settings, resolvedRules ?? settings.CustomRules) },
                 { "experimental", new Dictionary<string, object>
                     {
+                        { "cache_file", new Dictionary<string, object> { { "enabled", true }, { "path", System.IO.Path.Combine(StateStorage.DataDir, "sing-cache.db") } } },
                         { "clash_api", new Dictionary<string, object>
                             {
                                 { "external_controller", "127.0.0.1:" + settings.ClashApiPort }
@@ -35,38 +36,34 @@ namespace ClientyYou.Windows
 
         private static Dictionary<string, object> BuildDns(WinSettings s)
         {
-            var servers = new List<object>();
-            var host = (s.PrimaryDns ?? "dns.quad9.net").Replace("https://", "").Replace("tls://", "").Replace("quic://", "").Split('/')[0];
-            if (string.IsNullOrWhiteSpace(host)) host = "dns.quad9.net";
-
-            string type = "https";
-            if (s.DnsMode == DnsMode.DoT) type = "tls";
-            else if (s.DnsMode == DnsMode.DoQ) type = "quic";
-            else if (s.DnsMode == DnsMode.UDP) type = "udp";
-
-            servers.Add(new Dictionary<string, object>
-            {
-                { "tag", "dns-remote" },
-                { "type", type },
-                { "server", host },
-                { "detour", "proxy" }
-            });
-
-            var directIp = string.IsNullOrWhiteSpace(s.FallbackDns) ? "1.1.1.1" : s.FallbackDns.Trim();
-            servers.Add(new Dictionary<string, object>
-            {
-                { "tag", "dns-direct" },
-                { "type", "udp" },
-                { "server", directIp }
-            });
-
-            return new Dictionary<string, object>
-            {
-                { "servers", servers },
-                { "final", "dns-remote" },
+            string type = s.DnsMode == DnsMode.DoT ? "tls" : s.DnsMode == DnsMode.DoQ ? "quic" : s.DnsMode == DnsMode.UDP ? "udp" : "https";
+            string raw = string.IsNullOrWhiteSpace(s.PrimaryDns) ? "dns.quad9.net" : s.PrimaryDns.Trim();
+            Uri uri;
+            if (!Uri.TryCreate(raw.Contains("://") ? raw : type + "://" + raw, UriKind.Absolute, out uri) || string.IsNullOrEmpty(uri.Host))
+                throw new InvalidOperationException("Некорректный адрес основного DNS");
+            var remote = new Dictionary<string, object> {
+                { "tag", "dns-remote" }, { "type", type }, { "server", uri.Host.Trim('[', ']') }, { "detour", "proxy" }
+            };
+            if (uri.Port > 0) remote["server_port"] = uri.Port;
+            if (type == "https") remote["path"] = uri.AbsolutePath == "/" ? "/dns-query" : uri.AbsolutePath;
+            string directIp = string.IsNullOrWhiteSpace(s.FallbackDns) ? "1.1.1.1" : s.FallbackDns.Trim();
+            var servers = new List<object> { remote, new Dictionary<string, object> {
+                { "tag", "dns-direct" }, { "type", "udp" }, { "server", directIp }
+            } };
+            var dns = new Dictionary<string, object> {
+                { "servers", servers }, { "final", "dns-remote" },
                 { "strategy", s.Ipv6Enabled ? "prefer_ipv6" : "ipv4_only" }
             };
+            if (s.WindowsConnectivityChecksDirect)
+                dns["rules"] = new[] { new Dictionary<string, object> {
+                    { "domain", WindowsProbeHosts }, { "action", "route" }, { "server", "dns-direct" }
+                } };
+            return dns;
         }
+
+        private static readonly string[] WindowsProbeHosts = {
+            "www.msftconnecttest.com", "ipv6.msftconnecttest.com", "dns.msftncsi.com", "www.msftncsi.com"
+        };
 
         private static List<object> BuildInbounds(VpnNode node, WinSettings s)
         {
@@ -229,41 +226,65 @@ namespace ClientyYou.Windows
             };
         }
 
-        private static Dictionary<string, object> BuildRoute(VpnNode node, WinSettings s)
+        private static Dictionary<string, object> BuildRoute(VpnNode node, WinSettings s, IList<RoutingRule> customRules)
         {
             var rules = new List<object>();
+            var sets = new Dictionary<string, object>();
             if (s.SniffingEnabled) rules.Add(new Dictionary<string, object> { { "action", "sniff" } });
             rules.Add(new Dictionary<string, object> { { "protocol", "dns" }, { "action", "hijack-dns" } });
-            if (s.AllowLanBypass) rules.Add(new Dictionary<string, object> { { "ip_is_private", true }, { "outbound", "direct" } });
-
-            foreach (var r in s.CustomRules.Where(x => x.Enabled))
+            if (s.WindowsConnectivityChecksDirect)
+                rules.Add(new Dictionary<string, object> { { "domain", WindowsProbeHosts }, { "outbound", "direct" } });
+            if (s.AllowLanBypass || s.RoutingMode == RoutingMode.BypassPrivateOnly || s.RoutingMode == RoutingMode.BypassLanAndRu)
+                rules.Add(new Dictionary<string, object> { { "ip_is_private", true }, { "outbound", "direct" } });
+            foreach (var r in (customRules ?? new List<RoutingRule>()).Where(x => x.Enabled))
             {
-                string outTag = r.Action == RuleAction.PROXY ? "proxy" : "direct";
-                var ruleObj = new Dictionary<string, object>();
-                if (r.Action == RuleAction.BLOCK)
+                var obj = new Dictionary<string, object>();
+                string pattern = r.Pattern.Trim();
+                switch (r.MatchType)
                 {
-                    ruleObj["action"] = "reject";
+                    case RuleMatchType.DomainSuffix: obj["domain_suffix"] = new[] { pattern.TrimStart('.') }; break;
+                    case RuleMatchType.DomainExact: obj["domain"] = new[] { pattern }; break;
+                    case RuleMatchType.DomainKeyword: obj["domain_keyword"] = new[] { pattern }; break;
+                    case RuleMatchType.DomainRegex: obj["domain_regex"] = new[] { pattern }; break;
+                    case RuleMatchType.IpCidr: obj["ip_cidr"] = new[] { pattern }; break;
+                    case RuleMatchType.Port:
+                        int port;
+                        if (!int.TryParse(pattern, out port) || port < 1 || port > 65535) throw new InvalidOperationException("Некорректный порт: " + pattern);
+                        obj["port"] = new[] { port }; break;
+                    case RuleMatchType.Network:
+                        if (pattern != "tcp" && pattern != "udp") throw new InvalidOperationException("Сеть должна быть tcp или udp");
+                        obj["network"] = new[] { pattern }; break;
+                    case RuleMatchType.GeoSite:
+                    case RuleMatchType.GeoIp:
+                        obj["rule_set"] = new[] { AddGeoSet(sets, r.MatchType == RuleMatchType.GeoSite, pattern) }; break;
+                    default: throw new InvalidOperationException("Необработанный список правил");
                 }
-                else
-                {
-                    ruleObj["outbound"] = outTag;
-                }
-
-                if (r.MatchType == RuleMatchType.DomainSuffix) ruleObj["domain_suffix"] = new[] { r.Pattern };
-                else if (r.MatchType == RuleMatchType.DomainExact) ruleObj["domain"] = new[] { r.Pattern };
-                else if (r.MatchType == RuleMatchType.IpCidr) ruleObj["ip_cidr"] = new[] { r.Pattern };
-                else if (r.MatchType == RuleMatchType.GeoSite) ruleObj["domain_suffix"] = new[] { r.Pattern };
-
-                rules.Add(ruleObj);
+                if (r.Action == RuleAction.BLOCK) obj["action"] = "reject";
+                else obj["outbound"] = r.Action == RuleAction.PROXY ? "proxy" : "direct";
+                rules.Add(obj);
             }
-
-            return new Dictionary<string, object>
-            {
-                { "rules", rules },
-                { "auto_detect_interface", true },
-                { "default_domain_resolver", "dns-direct" },
+            if (s.RoutingMode == RoutingMode.BypassLanAndRu)
+                rules.Add(new Dictionary<string, object> { { "rule_set", new[] { AddGeoSet(sets, false, "ru") } }, { "outbound", "direct" } });
+            var route = new Dictionary<string, object> {
+                { "rules", rules }, { "auto_detect_interface", true }, { "default_domain_resolver", "dns-direct" },
                 { "final", s.RoutingMode == RoutingMode.RuleBased ? "direct" : "proxy" }
             };
+            if (sets.Count > 0) route["rule_set"] = sets.Values.ToList();
+            return route;
+        }
+
+        private static string AddGeoSet(Dictionary<string, object> sets, bool site, string value)
+        {
+            string name = value.ToLowerInvariant();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z0-9][a-z0-9_-]{0,80}$"))
+                throw new InvalidOperationException("Некорректный Geo-тег: " + value);
+            string tag = (site ? "geosite-" : "geoip-") + name;
+            if (!sets.ContainsKey(tag))
+                sets[tag] = new Dictionary<string, object> {
+                    { "type", "local" }, { "tag", tag }, { "format", "binary" },
+                    { "path", RoutingLists.EnsureGeoSet(site, name) }
+                };
+            return tag;
         }
 
         public static string PrettyPrint(string json)

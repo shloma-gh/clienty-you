@@ -18,6 +18,9 @@ $files = @{
     'tunnel.dll' = (Resolve-Path -LiteralPath $AmneziaDll).Path
 }
 $resources = @()
+$geo = Join-Path $PSScriptRoot 'resources/geoip-ru.srs'
+if ((Get-FileHash -LiteralPath $geo -Algorithm SHA256).Hash -ne '77BC1D9328AF24E5E79CAC3E0C6E6964695A7049C4D65E4BEEA858F0845595EB') { throw 'GeoIP checksum mismatch' }
+$resources += "/resource:$geo,geoip-ru.srs"
 foreach ($name in $files.Keys) {
     $gzip = Join-Path $buildDir ($name + '.gz')
     $input = [IO.File]::OpenRead($files[$name])

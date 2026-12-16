@@ -18,6 +18,15 @@ public static class IntegrationTests
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
     public static void Main(string[] args)
     {
+        var parsedRule = RoutingLists.Parse("geosite:google", RuleMatchType.DomainSuffix, RuleAction.PROXY);
+        Check(parsedRule.MatchType == RuleMatchType.GeoSite && parsedRule.Pattern == "google", "GeoSite rule parsing");
+        var listPath = Path.GetTempFileName();
+        try {
+            File.WriteAllText(listPath, "# comment\ndomain:example.org\ngeoip:ru\n192.168.0.0/16\n");
+            var listRule = RoutingLists.Parse("list:(" + listPath + ")", RuleMatchType.DomainSuffix, RuleAction.BLOCK);
+            var expanded = RoutingLists.Resolve(new[] { listRule });
+            Check(expanded.Count == 3 && expanded.All(r => r.Action == RuleAction.BLOCK) && expanded[2].MatchType == RuleMatchType.IpCidr, "TXT list expansion");
+        } finally { File.Delete(listPath); }
         var key = Convert.ToBase64String(Enumerable.Repeat((byte)1, 32).ToArray());
         var digest = new string('a', 64);
         var release = "{\"tag_name\":\"v99.0.0\",\"assets\":[{\"name\":\"ClientyYou.exe\",\"browser_download_url\":\"https://github.com/shloma-gh/clienty-you/releases/download/v99.0.0/ClientyYou.exe\",\"digest\":\"sha256:" + digest + "\",\"size\":1234}]}";

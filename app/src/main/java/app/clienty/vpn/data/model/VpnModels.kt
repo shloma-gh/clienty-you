@@ -103,7 +103,13 @@ enum class RuleMatchType(val label: String) {
     DOMAIN_SUFFIX("Домен (suffix)"),
     DOMAIN_EXACT("Точный домен"),
     IP_CIDR("Подсеть CIDR"),
-    GEOSITE("GeoSite тег")
+    GEOSITE("GeoSite тег"),
+    GEOIP("GeoIP тег"),
+    DOMAIN_KEYWORD("Ключевое слово"),
+    DOMAIN_REGEX("Регулярное выражение"),
+    PORT("Порт"),
+    NETWORK("TCP / UDP"),
+    LIST("TXT / HTTPS список")
 }
 
 @Serializable

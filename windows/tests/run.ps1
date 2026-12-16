@@ -4,7 +4,7 @@ $windowsDir = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $windowsDir -Parent
 $output = Join-Path $windowsDir 'build/IntegrationTests.exe'
 New-Item -ItemType Directory -Force -Path (Split-Path $output -Parent) | Out-Null
-$sources = @('Models.cs','UriAndSubscription.cs','DeviceIdentity.cs','AmneziaConfigParser.cs','DiagnosticLog.cs','AppUpdater.cs') | ForEach-Object { Join-Path $windowsDir "src/$_" }
+$sources = @('Models.cs','UriAndSubscription.cs','DeviceIdentity.cs','AmneziaConfigParser.cs','DiagnosticLog.cs','AppUpdater.cs','RoutingLists.cs') | ForEach-Object { Join-Path $windowsDir "src/$_" }
 $sources += Join-Path $PSScriptRoot 'IntegrationTests.cs'
 $sources += Join-Path $PSScriptRoot 'UpdaterTestStubs.cs'
 & (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe') /nologo /target:exe /platform:x64 "/out:$output" /r:System.Net.Http.dll /r:System.Web.Extensions.dll @sources

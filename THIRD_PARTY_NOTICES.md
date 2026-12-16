@@ -5,6 +5,7 @@
 - Windows `tunnel.dll` is built from [amneziawg-windows](https://github.com/amnezia-vpn/amneziawg-windows/tree/e90531d15802cb976773f3b63443bc281f738ca3), MIT; see the upstream README for the full license. It uses AmneziaWG-Go v3.1.20260814.
 - Windows also bundles [sing-box 1.14.8](https://github.com/SagerNet/sing-box/tree/v1.14.8) (GPL-3.0) and [Wintun 0.14.1](https://www.wintun.net/) (license included in the official archive). Their source and license notices are available at these links. Downloads are checksum-pinned in `windows/build.ps1`.
 - Android uses [AndroidLibXrayLite v26.12.11](https://github.com/2dust/AndroidLibXrayLite/releases/tag/v26.12.11), checksum-pinned in Gradle.
+- Windows embeds [SagerNet sing-geoip geoip-ru](https://github.com/SagerNet/sing-geoip/blob/c948ee42f8a031c96bda72b172dc97a9906083d5/geoip-ru.srs), GPL-3.0-or-later. See `licenses/sing-geoip-GPL-3.0.txt` and `licenses/GPL-3.0.txt`. Other Geo sets are downloaded on demand from SagerNet sing-geoip or sing-geosite.
 
 ## MIT notice for the AmneziaWG Windows library
 
