@@ -14,12 +14,16 @@ namespace ClientyYou.Windows
                 AmneziaService.RunService(args[1], args[2]);
                 return;
             }
-            bool minimized = args != null && args.Any(a => a == "--minimized");
-            bool autoConnect = args != null && args.Any(a => a == "--autoconnect");
-            DiagnosticLog.Write("INFO", "APP", "Clienty You 1.2.4 started; administrator=" + CoreManager.IsAdministrator());
-            var app = new Application();
-            var win = new MainWindow(minimized, autoConnect);
-            app.Run(win);
+            if (!SingleInstance.Acquire(args)) return;
+            try {
+                bool minimized = args != null && args.Any(a => a == "--minimized");
+                bool autoConnect = args != null && args.Any(a => a == "--autoconnect");
+                DiagnosticLog.Write("INFO", "APP", "Clienty You 1.2.5 started; administrator=" + CoreManager.IsAdministrator());
+                var app = new Application();
+                var win = new MainWindow(minimized, autoConnect);
+                SingleInstance.Attach(win);
+                app.Run(win);
+            } finally { SingleInstance.Release(); }
         }
     }
 }

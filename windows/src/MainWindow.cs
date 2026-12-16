@@ -315,6 +315,8 @@ namespace ClientyYou.Windows
         private TextBlock _lblSessionHeader;
         private TextBlock _lblRxSpeed;
         private TextBlock _lblTxSpeed;
+        private FrameworkElement _logsButton;
+        private Grid _header;
 
         public MainWindow(bool startMinimized, bool autoConnect = false)
         {
@@ -389,7 +391,7 @@ namespace ClientyYou.Windows
             menu.Items.Add("Открыть Clienty You", null, (s, e) => { Show(); WindowState = WindowState.Normal; Activate(); });
             menu.Items.Add("Подключить / Отключить", null, (s, e) => Dispatcher.Invoke(ToggleConnection));
             menu.Items.Add("-");
-            menu.Items.Add("Выход", null, (s, e) => { _forceExit = true; Close(); Application.Current.Shutdown(); });
+            menu.Items.Add("Выход", null, (s, e) => { _forceExit = true; Show(); Close(); });
 
             var ni = new System.Windows.Forms.NotifyIcon
             {
@@ -412,11 +414,15 @@ namespace ClientyYou.Windows
         private void BuildShell()
         {
             var mainGrid = new Grid();
+            mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
+            var header = _header = new Grid { Margin = new Thickness(28, 20, 28, 0) };
+            Grid.SetRow(header, 0);
+
             var bodyOverlay = new Grid();
-            _contentScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(28, 20, 28, 20) };
+            _contentScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(28, 16, 28, 20) };
             _statusBanner = new TextBlock
             {
                 Padding = new Thickness(16, 12, 16, 12),
@@ -427,13 +433,14 @@ namespace ClientyYou.Windows
             };
             bodyOverlay.Children.Add(_contentScroll);
             bodyOverlay.Children.Add(_statusBanner);
-            Grid.SetRow(bodyOverlay, 0);
+            Grid.SetRow(bodyOverlay, 1);
 
             _bottomNavGrid = new Grid { Height = 72, MaxWidth = 640 };
             for (int i = 0; i < 4; i++) _bottomNavGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             _bottomNavBar = new Border { Child = _bottomNavGrid };
-            Grid.SetRow(_bottomNavBar, 1);
+            Grid.SetRow(_bottomNavBar, 2);
 
+            mainGrid.Children.Add(header);
             mainGrid.Children.Add(bodyOverlay);
             mainGrid.Children.Add(_bottomNavBar);
 
@@ -442,9 +449,25 @@ namespace ClientyYou.Windows
             ApplyPalette();
         }
 
+        private void RefreshHeader()
+        {
+            _header.Children.Clear();
+            var brand = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            brand.Children.Add(new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(12), Background = _pal.SoftContainerBrush(), Child = IconPath(ClientyIconsWin.BrandMark, _pal.OnSecondaryContainer, 18, true) });
+            brand.Children.Add(new TextBlock { Text = "Clienty You", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brush(_pal.Ink), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            _header.Children.Add(brand);
+            _logsButton = TonalIconButton(ClientyIconsWin.Logs, () => { _activeTab = 4; RenderCurrentTab(); });
+            _logsButton.HorizontalAlignment = HorizontalAlignment.Right;
+            _logsButton.VerticalAlignment = VerticalAlignment.Top;
+            _logsButton.ToolTip = "Журнал диагностики";
+            _logsButton.Visibility = _activeTab == 4 ? Visibility.Hidden : Visibility.Visible;
+            _header.Children.Add(_logsButton);
+        }
+
         private void ApplyPalette()
         {
             _pal = WinPalette.Build(_state.Settings.ThemeMode, _state.Settings.AccentChoice, _state.Settings.GradientPreset);
+            RefreshHeader();
             _rootHost.Background = _pal.RootBackgroundBrush();
             _bottomNavBar.Background = Brush(_pal.Surface);
             _bottomNavBar.BorderBrush = Brush(_pal.Hairline);
@@ -516,6 +539,7 @@ namespace ClientyYou.Windows
 
         private void RenderCurrentTab()
         {
+            if (_logsButton != null) _logsButton.Visibility = _activeTab == 4 ? Visibility.Hidden : Visibility.Visible;
             _lblSessionHeader = null;
             _lblRxSpeed = null;
             _lblTxSpeed = null;
@@ -533,32 +557,6 @@ namespace ClientyYou.Windows
             var stack = new StackPanel();
             var node = GetSelectedNode();
             bool running = _core.IsRunning;
-
-            // Minimal Top Header (exact match to Android TunnelScreen)
-            var topBar = new DockPanel { Margin = new Thickness(0, 0, 0, 18) };
-            var leftBrand = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            leftBrand.Children.Add(new Border
-            {
-                Width = 36, Height = 36, CornerRadius = new CornerRadius(12),
-                Background = _pal.SoftContainerBrush(),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = IconPath(ClientyIconsWin.BrandMark, _pal.OnSecondaryContainer, 18, true)
-            });
-            leftBrand.Children.Add(new TextBlock
-            {
-                Text = "Clienty You",
-                FontSize = 20, FontWeight = FontWeights.Bold,
-                Foreground = Brush(_pal.Ink),
-                Margin = new Thickness(12, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-
-            var logBtn = TonalIconButton(ClientyIconsWin.Logs, () => { _activeTab = 4; RenderCurrentTab(); });
-            logBtn.VerticalAlignment = VerticalAlignment.Center;
-            DockPanel.SetDock(logBtn, Dock.Right);
-            topBar.Children.Add(leftBrand);
-            topBar.Children.Add(logBtn);
-            stack.Children.Add(topBar);
 
             // Clean Status Headline
             stack.Children.Add(new TextBlock
@@ -1136,7 +1134,7 @@ namespace ClientyYou.Windows
                         {
                             StateStorage.Save(_state);
                             _core.Stop();
-                            Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName) { Verb = "runas", UseShellExecute = true });
+                            Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName) { Verb = "runas", Arguments = "--replace " + Process.GetCurrentProcess().Id, UseShellExecute = true });
                             _forceExit = true;
                             Application.Current.Shutdown();
                         }
@@ -1393,9 +1391,10 @@ namespace ClientyYou.Windows
                 Process.Start(new ProcessStartInfo(exe)
                 {
                     Verb = "runas",
-                    Arguments = "--autoconnect",
+                    Arguments = "--autoconnect --replace " + Process.GetCurrentProcess().Id,
                     UseShellExecute = true
                 });
+                _core.Stop();
                 _forceExit = true;
                 _tray.Visible = false;
                 _tray.Dispose();

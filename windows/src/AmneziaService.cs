@@ -16,7 +16,7 @@ namespace ClientyYou.Windows
     public sealed class AmneziaService
     {
         private const string Name = "ClientyYouAWG";
-        private static string ServiceDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.4"); } }
+        private static string ServiceDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClientyYou", "AWG-1.2.5"); } }
         private static void ServiceLog(string message)
         {
             try {
