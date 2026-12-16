@@ -10,6 +10,10 @@ namespace ClientyYou.Windows
         public static void Main(string[] args)
         {
             AppDomain.CurrentDomain.UnhandledException += (sender, e) => DiagnosticLog.Write("ERROR", "APP", Convert.ToString(e.ExceptionObject));
+            if (args != null && args.Length >= 4 && args[0] == "--apply-update") {
+                AppUpdater.Apply(args);
+                return;
+            }
             if (args != null && args.Length == 3 && args[0] == "--awg-service") {
                 AmneziaService.RunService(args[1], args[2]);
                 return;
@@ -18,7 +22,7 @@ namespace ClientyYou.Windows
             try {
                 bool minimized = args != null && args.Any(a => a == "--minimized");
                 bool autoConnect = args != null && args.Any(a => a == "--autoconnect");
-                DiagnosticLog.Write("INFO", "APP", "Clienty You 1.2.6 started; administrator=" + CoreManager.IsAdministrator());
+                DiagnosticLog.Write("INFO", "APP", "Clienty You " + AppUpdater.CurrentVersion + " started; administrator=" + CoreManager.IsAdministrator());
                 var app = new Application();
                 var win = new MainWindow(minimized, autoConnect);
                 SingleInstance.Attach(win);

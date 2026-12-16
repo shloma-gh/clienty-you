@@ -306,6 +306,9 @@ namespace ClientyYou.Windows
         private bool _trayDisposed;
         private bool _connectionBusy;
         private bool _closingAfterStop;
+        private readonly DispatcherTimer _updateTimer;
+        private bool _updateChecking;
+        private AppUpdate _pendingUpdate;
 
         private Border _rootHost;
         private ScrollViewer _contentScroll;
@@ -346,6 +349,9 @@ namespace ClientyYou.Windows
             _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _uiTimer.Tick += (s, e) => UpdateTrafficLabels();
             _uiTimer.Start();
+            _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+            _updateTimer.Tick += (s, e) => { if (_state.Settings.AutoUpdateApplication) CheckApplicationUpdate(false); };
+            _updateTimer.Start();
 
             BuildShell();
             RenderBottomBar();
@@ -368,6 +374,7 @@ namespace ClientyYou.Windows
                     try { await Task.Run(() => _core.Stop()); }
                     finally { _connectionBusy = false; }
                     _closingAfterStop = true;
+                    _updateTimer.Stop();
                     DisposeTray();
                     Close();
                 }
@@ -376,6 +383,7 @@ namespace ClientyYou.Windows
             Loaded += async (s, e) =>
             {
                 if (startMinimized) Hide();
+                if (_state.Settings.AutoUpdateApplication) CheckApplicationUpdate(false);
                 if (_autoConnectArg && GetSelectedNode() != null && !_core.IsRunning)
                     ToggleConnection();
                 if (_state.Settings.AutoUpdateSubscriptions && _state.Subscriptions.Count > 0)
@@ -423,6 +431,45 @@ namespace ClientyYou.Windows
             _tray.Visible = false;
             _tray.Dispose();
             if (icon != null) icon.Dispose();
+        }
+
+        private async void CheckApplicationUpdate(bool manual)
+        {
+            if (_updateChecking) { if (manual) ShowBanner("Проверка обновлений уже идёт"); return; }
+            if (_pendingUpdate != null) { if (manual) OfferApplicationUpdate(); return; }
+            _updateChecking = true;
+            if (manual) ShowBanner("Проверка обновлений...");
+            try {
+                var update = await AppUpdater.CheckAndDownloadAsync();
+                if (_forceExit || _closingAfterStop || !IsLoaded) return;
+                if (update == null) {
+                    if (manual) ShowBanner("Установлена последняя версия");
+                    return;
+                }
+                _pendingUpdate = update;
+                if (_activeTab == 3) RenderCurrentTab();
+                _core.AppendLog("INFO", "UPDATE", "Обновление " + update.Version + " загружено и проверено");
+                if (IsVisible) OfferApplicationUpdate();
+                else if (!_trayDisposed) _tray.ShowBalloonTip(5000, "Clienty You", "Обновление " + update.Version + " готово. Откройте настройки для установки.", System.Windows.Forms.ToolTipIcon.Info);
+            } catch (Exception ex) {
+                _core.AppendLog("WARN", "UPDATE", "Ошибка проверки обновлений: " + ex.GetBaseException().Message);
+                if (manual && !_closingAfterStop) ShowBanner("Не удалось проверить обновления: " + ex.GetBaseException().Message);
+            } finally { _updateChecking = false; }
+        }
+
+        private void OfferApplicationUpdate()
+        {
+            if (_pendingUpdate == null || _connectionBusy) return;
+            string warning = _core.IsRunning ? " VPN будет отключён и подключён заново." : "";
+            if (MessageBox.Show(this, "Версия " + _pendingUpdate.Version + " готова к установке. Перезапустить приложение?" + warning,
+                "Обновление Clienty You", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return;
+            try {
+                StateStorage.Save(_state);
+                AppUpdater.StartInstaller(_pendingUpdate, _core.IsRunning);
+                _forceExit = true;
+                Show();
+                Close();
+            } catch (Exception ex) { ShowBanner("Не удалось установить обновление: " + ex.GetBaseException().Message); }
         }
 
         private void BuildShell()
@@ -1139,6 +1186,8 @@ namespace ClientyYou.Windows
                 stack.Children.Add(CategoryCard(ClientyIconsWin.TunnelSwitch, "Фон и туннель", WinPalette.TunnelModeRu(_state.Settings.TunnelMode) + (_state.Settings.MinimizeToTrayOnClose ? " · Трей" : ""), () => { _settingsCat = "tunnel"; RenderCurrentTab(); }));
                 stack.Children.Add(CategoryCard(ClientyIconsWin.Nodes, "Сеть и пакеты", string.Format("MTU {0} · Mux {1}", _state.Settings.Mtu, _state.Settings.MuxEnabled ? "вкл." : "выкл."), () => { _settingsCat = "net"; RenderCurrentTab(); }));
                 stack.Children.Add(CategoryCard(ClientyIconsWin.Palette, "Оформление", string.Format("{0} · {1}", WinPalette.ThemeNameRu(_state.Settings.ThemeMode), WinPalette.GradientNameRu(_state.Settings.GradientPreset)), () => { _settingsCat = "ui"; RenderCurrentTab(); }));
+                stack.Children.Add(CategoryCard(ClientyIconsWin.Refresh, "Обновление приложения", _pendingUpdate == null ? "Версия " + AppUpdater.CurrentVersion + " · проверить обновления" : "Готово к установке: " + _pendingUpdate.Version, () => CheckApplicationUpdate(true)));
+                stack.Children.Add(SettingToggleRow(ClientyIconsWin.Refresh, "Автообновление приложения", "Проверять GitHub и загружать обновления автоматически", _state.Settings.AutoUpdateApplication, v => { _state.Settings.AutoUpdateApplication = v; StateStorage.Save(_state); if (v) CheckApplicationUpdate(false); }));
                 stack.Children.Add(CategoryCard(ClientyIconsWin.Logs, "Журнал ядра", "События sing-box, пинга и диагностики", () => { _activeTab = 4; RenderCurrentTab(); }));
                 stack.Children.Add(CategoryCard(ClientyIconsWin.ExternalLink, "Повышение прав (для TUN Wintun)", CoreManager.IsAdministrator() ? "Запущено от администратора" : "Перезапустить как администратор", () =>
                 {

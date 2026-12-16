@@ -19,6 +19,15 @@ public static class IntegrationTests
     public static void Main(string[] args)
     {
         var key = Convert.ToBase64String(Enumerable.Repeat((byte)1, 32).ToArray());
+        var digest = new string('a', 64);
+        var release = "{\"tag_name\":\"v99.0.0\",\"assets\":[{\"name\":\"ClientyYou.exe\",\"browser_download_url\":\"https://github.com/shloma-gh/clienty-you/releases/download/v99.0.0/ClientyYou.exe\",\"digest\":\"sha256:" + digest + "\",\"size\":1234}]}";
+        var update = AppUpdater.ParseRelease(release);
+        Check(update.Version == new Version(99, 0, 0) && update.Sha256 == digest, "Release metadata parsing failed");
+        Check(AppUpdater.ParseRelease(release.Replace("99.0.0", "0.0.1")) == null, "Old release offered");
+        bool rejected = false;
+        try { AppUpdater.ParseRelease(release.Replace("github.com/shloma-gh", "example.com/shloma-gh")); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "Untrusted download accepted");
         var clean = DiagnosticLog.Clean("PrivateKey = " + key + " https://example.com/sub/secret 11111111-1111-1111-1111-111111111111");
         Check(!clean.Contains(key) && !clean.Contains("example.com") && !clean.Contains("11111111-1111"), "Diagnostic secrets leaked");
         var ringPath = Path.GetTempFileName();

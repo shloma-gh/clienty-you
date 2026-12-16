@@ -176,6 +176,7 @@ namespace ClientyYou.Windows
         public bool StartWithWindows { get; set; }
         public bool AutoConnectOnLaunch { get; set; }
         public bool AutoUpdateSubscriptions { get; set; }
+        public bool AutoUpdateApplication { get; set; }
         public int SubscriptionIntervalHours { get; set; }
         public int MixedPort { get; set; }
         public int ClashApiPort { get; set; }
@@ -206,6 +207,7 @@ namespace ClientyYou.Windows
             TunnelMode = WinTunnelMode.SystemProxy;
             MinimizeToTrayOnClose = true;
             AutoUpdateSubscriptions = true;
+            AutoUpdateApplication = true;
             SubscriptionIntervalHours = 12;
             MixedPort = 10808;
             ClashApiPort = 19090;
